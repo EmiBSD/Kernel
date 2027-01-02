@@ -22,6 +22,7 @@
 //! (`atascsi.h`), `pmreg` the SATA port multiplier's registers (N7.7b). Of the IDE controllers,
 //! amd64's and the host tests', here are the SATA registers (`satareg`), N10.6.5's.
 
+pub mod atareg;
 pub mod atascsi;
 pub mod atascsi_host;
 pub mod pmreg;

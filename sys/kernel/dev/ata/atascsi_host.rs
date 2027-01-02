@@ -69,6 +69,10 @@ use hal::dev::dma::DmaBuf;
 use sysdefs::abi_pod;
 
 use crate::assert::kpanic;
+use crate::dev::ata::atareg::{
+    SATA_HOST_PWR_MGMT, SATA_NATIVE_CMDQ, SATA_SIGNAL_GEN1, SATA_SIGNAL_GEN2, WDC_CMD1_AHEAD,
+    WDC_CMD1_CACHE, WDC_EXT_UDMA_MODES,
+};
 use crate::dev::ata::atascsi::AtascsiRef;
 use crate::dev::bus_dma::DmaTag;
 use crate::dev::scsi::scsiconf::{ScsiLink, XsBox};
@@ -144,7 +148,7 @@ pub const ATA_SF_SATA_DEVAPS: u8 = 0x07;
 pub const ATA_SF_SATA_DEVSLEEP: u8 = 0x09;
 
 /// `ATA_ID_VALIDINFO_ULTRADMA`.
-pub const ATA_ID_VALIDINFO_ULTRADMA: u16 = 0x0004;
+pub const ATA_ID_VALIDINFO_ULTRADMA: u16 = WDC_EXT_UDMA_MODES;
 /// `ATA_ID_ADD_SUPPORT_DRT`.
 pub const ATA_ID_ADD_SUPPORT_DRT: u16 = 0x4000;
 
@@ -154,15 +158,15 @@ pub const fn ata_qdepth(q: u16) -> i32 {
 }
 
 /// `ATA_SATACAP_GEN1`.
-pub const ATA_SATACAP_GEN1: u16 = 0x0002;
+pub const ATA_SATACAP_GEN1: u16 = SATA_SIGNAL_GEN1;
 /// `ATA_SATACAP_GEN2`.
-pub const ATA_SATACAP_GEN2: u16 = 0x0004;
+pub const ATA_SATACAP_GEN2: u16 = SATA_SIGNAL_GEN2;
 /// `ATA_SATACAP_GEN3`.
 pub const ATA_SATACAP_GEN3: u16 = 0x0008;
 /// `ATA_SATACAP_NCQ`.
-pub const ATA_SATACAP_NCQ: u16 = 0x0100;
+pub const ATA_SATACAP_NCQ: u16 = SATA_NATIVE_CMDQ;
 /// `ATA_SATACAP_HIPM`.
-pub const ATA_SATACAP_HIPM: u16 = 0x0200;
+pub const ATA_SATACAP_HIPM: u16 = SATA_HOST_PWR_MGMT;
 /// `ATA_SATACAP_HOSTAPS`.
 pub const ATA_SATACAP_HOSTAPS: u16 = 0x2000;
 /// `ATA_SATACAP_DEVAPS`.
@@ -203,9 +207,9 @@ pub const ATA_ID_LALIGN: u16 = 0x3fff;
  */
 
 /// `ATA_IDENTIFY_WRITECACHE`.
-pub const ATA_IDENTIFY_WRITECACHE: u16 = 1 << 5;
+pub const ATA_IDENTIFY_WRITECACHE: u16 = WDC_CMD1_CACHE;
 /// `ATA_IDENTIFY_LOOKAHEAD`.
-pub const ATA_IDENTIFY_LOOKAHEAD: u16 = 1 << 6;
+pub const ATA_IDENTIFY_LOOKAHEAD: u16 = WDC_CMD1_AHEAD;
 
 /*
  * ATA DSM (Data Set Management) subcommands

@@ -21,14 +21,13 @@
 //! layer of the SATA host controllers, and the port multiplier registers are the kernel's
 //! since N7.7b (`kernel::dev::ata::atascsi`, `kernel::dev::ata::pmreg`);
 //! `wd` is wd(4), the ATA disk of a wdc(4) channel, with `ata` (IDENTIFY, SET FEATURES) and
-//! `ata_wdc` (its transfers through the channel); `atareg`, `atavar` and `wdvar`
-//! are the IDENTIFY block, the drive data and commands and wd(4)'s softc (M16a); the SATA
-//! registers are `kernel::dev::ata::satareg`.
+//! `ata_wdc` (its transfers through the channel); `atavar` and `wdvar`
+//! are the drive data and commands and wd(4)'s softc (M16a); the IDENTIFY
+//! block's words and the SATA registers are `kernel::dev::ata`'s (`atareg`, `satareg`).
 
 #[allow(clippy::module_inception)] // OpenBSD's layout: sys/dev/ata/ata.c
 pub mod ata;
 pub mod ata_wdc;
-pub mod atareg;
 pub mod atavar;
 pub mod wd;
 pub mod wdvar;

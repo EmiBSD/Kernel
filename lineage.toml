@@ -6202,12 +6202,6 @@ status = "inherited"
 notes = "M16a: the whole file but HIBERNATE (not configured: wd_hibernate_io not compiled): wdcdebug_wd_mask (feature wdcdebug), wdc_ata_bio (&'static ata_bio), wdc_ata_bio_start, _wdc_ata_bio_start (again/do_pio/intr/timeout gotos as labelled blocks and a loop; LBA28, LBA48 and CHS; PIO single/multiple and DMA through the controller hooks, EINVAL falling back to PIO), wdc_ata_bio_intr, wdc_ata_bio_kill_xfer, wdc_ata_bio_done, wdc_ata_ctrl_intr (the RECAL..READY switch with its fallthroughs as a state loop), wdc_ata_err; the label fields read in place (AtaBio::label). Host tests: a task file emulated behind the channel vtbl (one ATA disk): wdcprobe, IDENTIFY, PIO mode selection, a polled READ MULTIPLE after RECAL/SET FEATURES/SET MULTI and a polled WRITE"
 
 [[module]]
-rust = "sys/frozen/dev/ata/atareg.rs"
-lz = ["sys/dev/ata/atareg.rs"]
-status = "inherited"
-notes = "M16a: the whole header: struct ataparams (Ataparams, repr(C), 512 bytes and the word offsets asserted; the byte pairs ordered by target_endian as the C by BYTE_ORDER; from_bytes/as_bytes for the C's bcopy/bcmp of the IDENTIFY block), every WDC_/ATA_/ATAPI_/SATA_ bit, ATAPI_CFG_TYPE as a const fn. Reference-backed test of every define"
-
-[[module]]
 rust = "sys/frozen/dev/ata/atavar.rs"
 lz = ["sys/dev/ata/atavar.rs"]
 status = "inherited"
@@ -55795,6 +55789,45 @@ status = "inherited"
 notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: the SStatus, SError and SControl values (u32, mixed-case C names kept), SControl_PMP as a const fn. Reference-backed test of every define"
 
 [[module]]
+rust = "sys/kernel/dev/ata/atareg.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/atareg.rs"]
+status = "redesigned"
+notes = "N10.6.5: the words and bits of an IDENTIFY block; the block is atascsi_host.rs's AtaIdentify. Reference-backed test of every define"
+
+[[module.fn]]
+lz = "sys/dev/ata/atareg.rs::Ataparams"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaIdentify"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atareg.rs::Ataparams::zeroed"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaIdentify::zeroed"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atareg.rs::Ataparams::from_bytes"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaIdentify::from_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atareg.rs::Ataparams::as_bytes"
+native = ["sys/kernel/dev/ata/atascsi_host.rs::AtaIdentify::as_bytes"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atareg.rs::Ataparams::default"
+native = []
+kind = "dropped"
+reason = "a zeroed block is asked for by AtaIdentify::zeroed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atareg.rs::_"
+native = []
+kind = "dropped"
+reason = "the offsets of the structure that is gone; the words are named by their numbers"
+
+[[module]]
 rust = "sys/kernel/dev/ic/com.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/com.rs", "sys/dev/ic/comvar.rs"]
@@ -56537,7 +56570,8 @@ reason = "no Default is needed"
 rust = "sys/kernel/dev/ic/wdcreg.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/wdcreg.rs"]
-status = "inherited"
+status = "adapted"
+adapted_by = ["sys/kernel/base/prf.rs"]
 notes = "M16a: license: Regents BSD-3, kept whole; the whole header: WDCTL_*, WDCS_* with WDCS_BITS (%b), WDCE_*, the WDCC_ commands, SET_FEATURES and WDSF_*, WDSD_*, the ATAPI_ commands, WDCI_* and PHASE_* (all u8). Reference-backed test of every define"
 
 [[module]]
