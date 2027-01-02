@@ -486,8 +486,9 @@ impl<R: RegBlock> Mmio<R> {
         let p = ptr::with_exposed_provenance::<T>(self.base + off);
         // SAFETY: the invariant: `[base, base + len)` lies in a mapping `map_device` entered
         // (or, for amd64's screen alone, `map_early`, whose checks are the same by other means:
-        // the kernel's block when it maps, and `not_the_screen` for every frame that becomes the
-        // page system's or a page table afterwards; nothing removes it)
+        // the kernel's block when it maps, which it does only while no memory has been given out,
+        // and `not_the_screen` for every frame that becomes the page system's or a page table
+        // afterwards; nothing removes it)
         // onto frames none of which is a managed page (or, before the page system, a loaded
         // segment's frame) or the kernel image (each frame below `PA_LIMIT`, so that the one
         // checked is, bit for bit, the one the entry holds), read and write, which stays while this

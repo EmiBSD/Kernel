@@ -81,7 +81,7 @@
 //! machine without a serial line prints on from its first line.
 //!
 //! Upstream: sys/arch/amd64/amd64/pmap.c @ 3ce1f3f79392
-//! LZ: sys/arch/amd64/amd64/pmap.rs@3c62ede68802
+//! LZ: sys/arch/amd64/amd64/pmap.rs@e8249449d905
 //!
 //! `start.S` has mapped the first 4 GB of the physical addresses, cached and read-only where the
 //! kernel is; a screen may be above them, and wants another memory type. So it has a slot of the
@@ -95,7 +95,8 @@
 //!
 //! **What is never on the screen** is memory of the page system's or of the kernel's: the range is
 //! refused when it touches the kernel's block, and [`not_the_screen`] stops the machine when a
-//! page of it would be given out later, as free memory of boot(8)'s map or as a page table's.
+//! page of it would be given out later, as free memory of boot(8)'s map or as a page table's. The
+//! first page given out also closes [`map_early`], so that none can be before the screen is known.
 //!
 //! The entries are `PMAP_PG_WC`, UC-, as every mapping that asks for write combining: until the PAT
 //! has it (N10.7.2), the writes are combined only where the firmware's MTRRs say so, and each is a
@@ -108,6 +109,10 @@
 //!   screen again and `pmap_clear_pml4_early` removes it.
 //! - Only the 2 MB pages that hold the screen are mapped, not 2 GB from the first of them on, and
 //!   never executable.
+//! - The entries ask for write combining (UC-), as the driver's mapping does; the C's early ones name
+//!   no memory type, so there the firmware's MTRRs alone give it.
+//! - A page of the screen that boot(8)'s map calls free memory, or that would be a page table or
+//!   another processor's start, stops the machine; the C looks at neither.
 //!
 //! ## Redesign
 //! - LZ has no `pmap_set_pml4_early`: its efifb maps the screen through `bus_space`, after the
@@ -188,6 +193,9 @@ static TABLES: Tables = Tables {
 /// Whether [`map_early`] has mapped the screen: it does so once.
 static MAPPED: AtomicBool = AtomicBool::new(false);
 
+/// Whether memory has been given out ([`not_the_screen`]): no screen is mapped here any more.
+static GIVEN_OUT: AtomicBool = AtomicBool::new(false);
+
 /// The screen's physical addresses, `[start, end)`; empty without one.
 static SCREEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
@@ -195,8 +203,8 @@ static SCREEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 /// read and write, never executable, before the pmap's bootstrap.
 ///
 /// `EINVAL` for a range that [`early_pages`] refuses and for one that touches the kernel's block
-/// (its image, its symbols, its first tables); `EBUSY` for a second call and after the bootstrap,
-/// when `map_device` maps any device.
+/// (its image, its symbols, its first tables); `EBUSY` for a second call, once memory has been
+/// given out, and after the bootstrap, when `map_device` maps any device.
 ///
 /// That the range is a screen and not memory is the caller's word, which is the loader's, as for
 /// every device (`sys/hal/mem/trust.rs`); what the word can be checked against comes later, and
@@ -208,7 +216,7 @@ pub fn map_early(pa: Paddr, len: usize) -> Result<Mmio<Untyped>, Errno> {
     if overlap(&(pa..pa + len), &(KERNTEXTOFF - KERNBASE..after)) {
         return Err(Errno::EINVAL);
     }
-    if bootstrapped() || MAPPED.swap(true, Ordering::Relaxed) {
+    if bootstrapped() || GIVEN_OUT.load(Ordering::Relaxed) || MAPPED.swap(true, Ordering::Relaxed) {
         return Err(Errno::EBUSY);
     }
     SCREEN[0].store(pa, Ordering::Relaxed);
@@ -240,8 +248,10 @@ pub fn map_early(pa: Paddr, len: usize) -> Result<Mmio<Untyped>, Errno> {
 
 /// Stops the machine when physical `pages`, which are to be `what`, have a byte of the screen: the
 /// loader has called the same addresses a screen and free memory, and whoever got them would share
-/// them with what the kernel prints.
+/// them with what the kernel prints. From the first call on [`map_early`] refuses: a screen mapped
+/// later would not have been compared with these pages.
 pub(crate) fn not_the_screen(pages: &Range<usize>, what: &str) {
+    GIVEN_OUT.store(true, Ordering::Relaxed);
     let [start, end] = &SCREEN;
     let screen = start.load(Ordering::Relaxed)..end.load(Ordering::Relaxed);
     if overlap(pages, &screen) {
