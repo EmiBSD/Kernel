@@ -589,7 +589,8 @@ impl Drop for Turn<'_> {
                 t.start(&mut q, slot);
             }
         }
-        if t.active(slot) && !t.polling(slot) {
+        // A probe's slot has no device yet, but its bytes hold up the other's all the same.
+        if !t.polling(slot) {
             t.after_polling(!careful);
         }
     }
@@ -2285,6 +2286,52 @@ mod tests {
                     assert_eq!(ears[0].heard(), [0x1e, 0x9e], "{slot:?} {at}");
                     assert_eq!(ears[1].heard(), [0x08, 1, 2], "{slot:?} {at}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_waits_for_an_interrupt_that_came_once() {
+        let (m, t, ears) = driven();
+        for (slot, other) in [(Kbd, Aux), (Aux, Kbd)] {
+            // A device's command, and a probe's.
+            for active in [true, false] {
+                t.slot(slot).active.store(active, Ordering::Relaxed);
+                // Whose byte is at the head.
+                for mine_first in [true, false] {
+                    for at in 0..STEPS {
+                        let kbc = m.shared();
+                        let said = Rc::new(core::cell::Cell::new(false));
+                        let now = said.clone();
+                        at_steps(move |n| {
+                            if n == at {
+                                now.set(true);
+                                let mut from = [(slot, 0x1e), (other, 0x2e)];
+                                if !mine_first {
+                                    from.reverse();
+                                }
+                                for (from, b) in from {
+                                    kbc.borrow_mut().say(from, &[b]);
+                                }
+                                // The one edge, and no other comes.
+                                let _ = t.service();
+                            }
+                        });
+                        commands(t, slot);
+                        no_steps();
+                        if !said.get() {
+                            assert!(at > 10);
+                            break;
+                        }
+                        let what = std::format!("{slot:?} {active} {mine_first} {at}");
+                        assert!(m.kbc().out.is_empty(), "left behind: {what}");
+                        let mine: &[u8] = if active { &[0x1e] } else { &[] };
+                        assert_eq!(ears[slot as usize].heard(), mine, "{what}");
+                        assert_eq!(ears[other as usize].heard(), [0x2e], "{what}");
+                        let _ = m.kbc().heard(slot);
+                    }
+                }
+                t.slot(slot).active.store(true, Ordering::Relaxed);
             }
         }
     }
