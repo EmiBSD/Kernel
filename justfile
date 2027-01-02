@@ -1433,6 +1433,13 @@ pfx_expect := "--a-expect 'bytes from 10.88.0.1' --a-expect 'bytes from 10.88.0.
 # default of 75 s let one connect hold its load for most of the churn. Nothing remembers a
 # lost SYN: with flushes placed at 0, 6 and 18 s a connect takes 42 s on this kernel, on the
 # one before the flip and on OpenBSD 8.0, while pings cross the tunnel in between.
+# A turn takes at least 4 s, by the guest's clock (five of its whole seconds): amd64 runs the
+# commands of one in 0.65 s where arm64 takes 2.5, and twelve turns with nothing but a `sleep 1`
+# between two were over in 21 s there. An SA flush every 1.7 s then fell inside every run of the
+# ESP load, which is 2 s of tcpbench(1), and each costs a connection 1 to 3 s until TCP sends
+# again: once, one run of the five that fit moved its 1,000,000 bytes. A slower turn waits for
+# nothing more. A prints the churn's seconds (`end`) and each load's good runs (`runs1=` to
+# `runs4=`), which are the margin.
 # Both print at the end their packets blocked on vio1. B's are the RSTs by which A, its NAT
 # states flushed, answers B's segments; pf wants an exact sequence number of an RST.
 # For a red run to say why, VM A prints after the churn a line per run of each load, the send
@@ -1531,7 +1538,7 @@ pfs_a := "--a-send-after '# ' --a-send 'ifconfig vio1 inet 192.168.77.1/24 up\\n
     "--a-send-after '# ' --a-send 'z(){ sleep 200; [ -e /tmp/end ] || ps -axo pid,ppid,state,wchan,command; }\\n' " + \
     "--a-send-after '# ' --a-send '(z &)\\n' " + \
     "--a-send-after '# ' --a-send 'date +%s >/tmp/t0; SECONDS=0; for f in 1 2 3 4; do echo churn >>/tmp/r$f; done\\n' " + \
-    "--a-send-after '# ' --a-send 'while [ $i -lt 12 ]; do c; h; j; d; sleep 1; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
+    "--a-send-after '# ' --a-send 'while [ $i -lt 12 ]; do u=$SECONDS; c; h; j; d; while sleep 1; [ $((SECONDS-u)) -lt 5 ]; do :; done; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
     "--a-send-after '# ' --a-send 'echo \"end $SECONDS\" >>/tmp/st\\n' " + \
     "--a-send-after '# ' --a-send 'echo reload-s2-$m2; echo reload-s-$m1; echo reload-sa-$m3\\n' " + \
     "--a-send-after '# ' --a-send 'for f in 1 2 3 4; do cp /tmp/n$f /tmp/m$f; done\\n' " + \
@@ -1628,7 +1635,7 @@ pfs_b := "--b-send-after '# ' --b-send 'ifconfig vio1 inet 192.168.77.2/24 up\\n
     "--b-send-after '# ' --b-send 'z(){ sleep 200; [ -e /tmp/end ] || ps -axo pid,ppid,state,wchan,command; }\\n' " + \
     "--b-send-after '# ' --b-send '(z &)\\n' " + \
     "--b-send-after '# ' --b-send 'date +%s >/tmp/t0; SECONDS=0; for f in 1 2 3 4; do echo churn >>/tmp/r$f; done\\n' " + \
-    "--b-send-after '# ' --b-send 'while [ $i -lt 12 ]; do c; h; j; d; sleep 1; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
+    "--b-send-after '# ' --b-send 'while [ $i -lt 12 ]; do u=$SECONDS; c; h; j; d; while sleep 1; [ $((SECONDS-u)) -lt 5 ]; do :; done; i=$((i+1)); done; echo stress-done-$((6+6))\\n' " + \
     "--b-send-after '# ' --b-send 'echo \"end $SECONDS\" >>/tmp/st\\n' " + \
     "--b-send-after '# ' --b-send 'echo reload-s2-$m2; echo reload-s-$m1; echo reload-sa-$m3\\n' " + \
     "--b-send-after '# ' --b-send 'pfctl -f /tmp/s.pf\\n' " + \
