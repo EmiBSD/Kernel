@@ -879,3 +879,6 @@ metadata:
 - pckbc attaches the keyboard slot with `force` when nothing probes there, so a test machine whose only row is `pms*` attaches it on the keyboard slot too: give the row its slot locator (1).
 - A test's page of user memory: `grep -rnE 'USER_BASE \+ 0x'` the whole tree first; two tests that do not share a lock and a page fail one run in many.
 - `hal::cpu::past_caring()` reads two flags of the whole process: no test opens a ddb session (every other test's locks would stop excluding); give the inner function a `past_caring: bool` and test both.
+- A race between a poll and an interrupt is tested by a `#[cfg(test)]` hook at the one place where the poller takes the lock, and a loop over "the interrupt comes at step n"; then run the tests once with the fix switched off and write down which fail: two of eleven here were only guards. (N10.6.1, pckbc)
+- ddb or a panic cannot be entered in a host test (every other test's locks would open): a module that asks `past_caring` wraps it in a function with a thread-local for its own tests. (N10.6.1, pckbc)
+- A loop over "the interrupt comes at step n" says by a flag whether step n came; one that skips by what came out (`if queued == 0 { continue }`) skipped the very case that was wrong. A static set once for the process (`PCKBD_CONSDATA`) lets only one test begin without it: add to that test. (N10.6.1)

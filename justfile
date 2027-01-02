@@ -4639,25 +4639,39 @@ smoke-kbd: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efibo
 # `smoke-pckbc-tty`: wskbd0 connects to wsdisplay0 and the shell reads a line from /dev/ttyC0
 # while `h`, `i` and Return are typed (pckbcintr, pckbd_input, wskbd_input and the US layout of
 # wskbdmap_mfii.rs bring "hi" to the reader), then an open of /dev/wskbd0 disconnects it. The lines are the ones OpenBSD 8.0 prints on the same machine
-# (diff-openbsd probe, M16d). The open of /dev/wskbd0 is retried until dd(1) blocks in its
-# read: pckbd_enable sends KBC_ENABLE with pckbc_poll_cmd while the keyboard's interrupt is
-# live, and QEMU answers at once, so when dd runs on the CPU that takes IRQ1 (cpu0) pckbcintr
-# may have the ACK first, and the open is then EIO ("pckbd_enable: command error"). Up to eight
-# opens are tried. Both are part of `smoke`.
-pckbc_ev := 'i=0; while [ $i -lt 8 ]; do rm -f /tmp/ev; (dd if=/dev/wskbd0 bs=24 count=2 2>/dev/null | wc -c >/tmp/ev) & sleep 2; [ -s /tmp/ev ] || break; i=$((i+1)); done; echo ev-open-retries-$i; echo ev-ready-$((40+2)); wait; echo ev-bytes-$(($(cat /tmp/ev)))\n'
+# (diff-openbsd probe, M16d). Each also opens and closes /dev/wskbd0 a hundred times while keys
+# are typed: the open asks the keyboard to go on and waits for its answer, whichever processor
+# has the shell and whichever has the keyboard's interrupt, so not one open may fail. Typed keys
+# may be on their way when the opens are over, so the shell then reads events until F12 went down and
+# up (its code, 88, is an X; the code is in the event's second word), which is typed after all of
+# them and once the shell listens. The next step opens the device before `a` is typed. Both are part
+# of `smoke`.
+pckbc_opens := 'echo opens-go-$((40+2)); i=0; f=0; while [ $i -lt 100 ]; do sleep 0.05 </dev/wskbd0 || f=$((f+1)); i=$((i+1)); done; echo opens-failed-$f-of-$i\n'
+pckbc_keys := "--sendkey-after 'opens-go-42' " + \
+    "--sendkeys 'a shift-b c d shift-e f g shift-h i j shift-k l m shift-n o p shift-q r s t' " + \
+    "--expect 'opens-failed-0-of-100' --reject 'pckbd_enable: command error' "
+pckbc_last := 'n=0; exec 4</dev/wskbd0; echo last-ready-$((40+2)); while [ $n -lt 2 ]; do dd bs=24 count=1 <&4 2>/dev/null | dd bs=1 count=8 2>/dev/null | grep -q X && n=$((n+1)); done; exec 4<&-; echo last-key-$((40+2))\n'
+pckbc_ev := 'exec 4</dev/wskbd0; echo ev-ready-$((40+2)); n=$(dd bs=24 count=2 <&4 2>/dev/null | wc -c); exec 4<&-; echo ev-bytes-$((n))\n'
 pckbc_mouse := '(sleep 2; echo pms-ready-$((40+2))) & n=$(dd if=/dev/wsmouse0 bs=24 count=2 2>/dev/null | wc -c); echo mouse-bytes-$((n))\n'
 pckbc_devs := "--expect 'pckbc0 at isa0 port 0x60/5 irq 1 irq 12' --expect 'pckbd0 at pckbc0 (kbd slot)' " + \
     "--expect 'wskbd0 at pckbd0 mux 1' --expect 'pms0 at pckbc0 (aux slot)' " + \
     "--expect 'wsmouse0 at pms0 mux 0' "
-pckbc_events := "--until-seen --sendkey-after 'ev-ready-42' --sendkeys 'a' " + \
-    disk_login + " --send-after '# ' --send '" + pckbc_ev + "' " + \
+pckbc_events := "--until-seen " + pckbc_keys + "--sendkey-after 'last-ready-42' --sendkeys 'f12' " + \
+    "--sendkey-after 'ev-ready-42' --sendkeys 'a' " + \
+    disk_login + " --send-after '# ' --send '" + pckbc_opens + "' " + \
+    "--send-after 'opens-failed-0-of-100' --send '" + pckbc_last + "' " + \
+    "--send-after 'last-key-42' --send '" + pckbc_ev + "' " + \
     "--send-after 'ev-bytes-48' --send '" + pckbc_mouse + "' " + \
     "--monitor-after 'pms-ready-42' --monitor 'mouse_move 5 3' " + pckbc_devs + \
     "--expect 'ev-bytes-48' --expect 'mouse-bytes-48'"
-pckbc_tty := "--until-seen " + \
-    "--sendkey-after 'kbd-ready-42' --sendkeys 'h i ret' --sendkey-after 'ev-ready-42' --sendkeys 'a' " + \
-    disk_login + " --send-after '# ' --send '" + kbd_tty + "' --send-after 'kbd-got-[hi]' --send '" + \
-    pckbc_ev + "' " + pckbc_devs + "--expect 'wskbd0: connecting to wsdisplay0' " + \
+pckbc_tty := "--until-seen --sendkey-after 'kbd-ready-42' --sendkeys 'h i ret' " + pckbc_keys + \
+    "--sendkey-after 'last-ready-42' --sendkeys 'f12' " + \
+    "--sendkey-after 'ev-ready-42' --sendkeys 'a' " + \
+    disk_login + " --send-after '# ' --send '" + kbd_tty + "' " + \
+    "--send-after 'kbd-got-[hi]' --send '" + pckbc_opens + "' " + \
+    "--send-after 'opens-failed-0-of-100' --send '" + pckbc_last + "' " + \
+    "--send-after 'last-key-42' --send '" + pckbc_ev + "' " + \
+    pckbc_devs + "--expect 'wskbd0: connecting to wsdisplay0' " + \
     "--expect 'kbd-got-[hi]' --expect 'wskbd0: disconnecting from wsdisplay0' --expect 'ev-bytes-48'"
 smoke-pckbc: (build-amd64 "--features qemu") efiboot-images-amd64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
