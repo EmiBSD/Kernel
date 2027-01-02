@@ -1353,6 +1353,7 @@ pub(crate) fn pckbc_test_reset() {
 #[cfg(test)]
 pub(crate) mod testkbc {
     use core::cell::{RefCell, RefMut};
+    use core::sync::atomic::AtomicU16;
     use std::collections::VecDeque;
     use std::rc::Rc;
     use std::sync::{MutexGuard, PoisonError};
@@ -1362,10 +1363,13 @@ pub(crate) mod testkbc {
     use hal::dev::pio::{TestDevice, port_test_device, port_test_reset};
 
     use super::*;
+    use crate::dev::autoconf::config_rootfound;
+    use crate::dev::autoconf::tests::root_install;
+    use crate::dev::device::{DV_DULL, Devclass, Driver, Ident, Root, Typed};
     use crate::dev::pio::pio_test_reset;
     use crate::testutil;
 
-    /// Where the tests' controller is, away from the PC's own.
+    /// Where the tests' controller is.
     pub(crate) const ADDR: u16 = 0x60;
     /// Its command port's offset.
     const CMDP: usize = 4;
@@ -1386,8 +1390,37 @@ pub(crate) mod testkbc {
     /// What a device answers to a byte.
     pub(crate) type Answer = Box<dyn FnMut(PckbcSlot, u8) -> Vec<u8>>;
 
+    /// Where the controller of the running test is: [`ADDR`], but for the one of the console's.
+    static AT: AtomicU16 = AtomicU16::new(ADDR);
+
+    /// `pckbc0 at root`, whose controller is the tests'.
+    struct AtRoot;
+    static AT_ROOT: Typed<AtRoot> = Typed::NEW;
+    impl Driver for AtRoot {
+        const NAME: &'static [u8] = b"pckbc";
+        const CLASS: Devclass = DV_DULL;
+        type Bus = Root;
+        type Softc = PckbcSoftc;
+        fn units() -> &'static UnitTable {
+            &PCKBC_UNITS
+        }
+        fn softc(_id: &Ident<'_>) -> PckbcSoftc {
+            PckbcSoftc::new()
+        }
+        fn probe(_parent: Option<&DevRef>, _m: &Match, _args: &()) -> i32 {
+            1
+        }
+        fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &PckbcSoftc, _args: &()) {
+            let t = Pckbc::claim(AT.load(Ordering::Relaxed), CMDP).expect("the ports");
+            t.name(dev);
+            t.attach(dev, sc, 0);
+        }
+    }
+
     /// The controller and its devices.
     pub(crate) struct Kbc {
+        /// Its data port.
+        at: u16,
         /// The bytes for the CPU to read, each with whether it is the mouse's.
         pub(crate) out: VecDeque<(bool, u8)>,
         /// The command byte.
@@ -1440,7 +1473,7 @@ pub(crate) mod testkbc {
     impl TestDevice for Kbc {
         fn read(&mut self, port: u16) -> u8 {
             let next = self.out.front().copied().or(self.babble);
-            if port == ADDR {
+            if port == self.at {
                 let _ = self.out.pop_front();
                 return next.map_or(0, |n| n.1);
             }
@@ -1454,7 +1487,7 @@ pub(crate) mod testkbc {
 
         fn write(&mut self, port: u16, v: u8) {
             assert!(self.listens, "written with its buffer full");
-            if port != ADDR {
+            if port != self.at {
                 self.told.push(v);
                 self.next = match v {
                     K_LDCMDBYTE => Data::CmdByte,
@@ -1513,7 +1546,9 @@ pub(crate) mod testkbc {
             pio_test_reset();
             port_test_reset();
             pckbc_test_reset();
+            AT.store(ADDR, Ordering::Relaxed);
             let kbc = Rc::new(RefCell::new(Kbc {
+                at: ADDR,
                 out: VecDeque::new(),
                 cmdbyte: 0,
                 aux: true,
@@ -1525,14 +1560,46 @@ pub(crate) mod testkbc {
                 babble: None,
                 next: Data::Kbd,
             }));
-            port_test_device(ADDR..ADDR + 1, kbc.clone());
-            port_test_device(ADDR + 4..ADDR + 5, kbc.clone());
-            Self {
+            let m = Self {
                 kbc,
                 made: RefCell::new(Vec::new()),
                 _mem: mem,
                 _wheel: wheel,
+            };
+            m.answers_at(ADDR);
+            m
+        }
+
+        /// The controller answers at `addr` from now on.
+        pub(crate) fn answers_at(&self, addr: u16) {
+            port_test_reset();
+            AT.store(addr, Ordering::Relaxed);
+            self.kbc().at = addr;
+            for port in [addr, addr + CMDP as u16] {
+                port_test_device(port..port + 1, self.kbc.clone());
             }
+        }
+
+        /// One with `pckbc0 at root` in its table, the first row, which nothing has attached yet.
+        pub(crate) fn root() -> Self {
+            let m = Self::with(|wheel| {
+                let mem = testutil::memory();
+                root_install(&AT_ROOT);
+                (wheel, mem)
+            });
+            PCKBC_UNITS.forget(&mut crate::dev::autoconf::TREE.lock());
+            m
+        }
+
+        /// `pckbc0` attached, with whatever the table has for its slots.
+        pub(crate) fn attach(&self) -> (DevRef, &'static Pckbc) {
+            let args = crate::dev::device::Aux::Typed(&());
+            let dev = config_rootfound(b"pckbc", &args).expect("pckbc0");
+            let sc = dev.softc().downcast_ref::<PckbcSoftc>().expect("softc");
+            let t = sc.id().expect("attached");
+            assert_eq!(t.xname(), "pckbc0");
+            self.keep(t);
+            (dev, t)
         }
 
         /// The controller's side.
@@ -1568,6 +1635,11 @@ pub(crate) mod testkbc {
         }
     }
 
+    /// The interrupt, once.
+    pub(crate) fn service(t: &'static Pckbc) -> bool {
+        t.service()
+    }
+
     impl Drop for Machine {
         fn drop(&mut self) {
             testutil::on_sleep(None);
@@ -1591,11 +1663,8 @@ mod tests {
 
     use super::testkbc::{ADDR, Machine};
     use super::*;
-    use crate::dev::autoconf::config_rootfound;
-    use crate::dev::autoconf::tests::{add_row, root_install, row_loc};
-    use crate::dev::device::{
-        ConfigRow, DV_DULL, Devclass, Driver, FSTATE_NOTFOUND, FSTATE_STAR, Ident, Root, Typed,
-    };
+    use crate::dev::autoconf::tests::{add_row, row_loc};
+    use crate::dev::device::{DV_DULL, Devclass, Driver, FSTATE_STAR, Ident, Typed};
     use crate::testutil::{self, printf_count_here};
 
     /// A driver's side: it keeps what it is told.
@@ -2058,30 +2127,6 @@ mod tests {
         assert!(m.kbc().out.is_empty());
     }
 
-    /// `pckbc0 at root`, whose controller is the tests'.
-    struct AtRoot;
-    static AT_ROOT: Typed<AtRoot> = Typed::NEW;
-    impl Driver for AtRoot {
-        const NAME: &'static [u8] = b"pckbc";
-        const CLASS: Devclass = DV_DULL;
-        type Bus = Root;
-        type Softc = PckbcSoftc;
-        fn units() -> &'static UnitTable {
-            &PCKBC_UNITS
-        }
-        fn softc(_id: &Ident<'_>) -> PckbcSoftc {
-            PckbcSoftc::new()
-        }
-        fn probe(_parent: Option<&DevRef>, _m: &Match, _args: &()) -> i32 {
-            1
-        }
-        fn attach(_parent: Option<&DevRef>, dev: &DevRef, sc: &PckbcSoftc, _args: &()) {
-            let t = Pckbc::claim(ADDR, 4).expect("the ports");
-            t.name(dev);
-            t.attach(dev, sc, 0);
-        }
-    }
-
     /// A device on a slot: whether its probe finds it is what the controller answers to 0xf2.
     struct Child;
     static CHILD: Typed<Child> = Typed::NEW;
@@ -2118,15 +2163,8 @@ mod tests {
         there: &'static [PckbcSlot],
         aux: bool,
     ) -> (Machine, &'static Pckbc, Vec<PckbcSlot>) {
-        let m = Machine::with(|wheel| {
-            let mem = testutil::memory();
-            root_install(&AT_ROOT);
-            (wheel, mem)
-        });
-        PCKBC_UNITS.forget(&mut crate::dev::autoconf::TREE.lock());
+        let m = Machine::root();
         CHILD_UNITS.forget(&mut crate::dev::autoconf::TREE.lock());
-        let row: &dyn ConfigRow = row_loc(&CHILD, &[0], slot, 0, FSTATE_STAR, 0);
-        assert_eq!(row.fstate(), FSTATE_STAR);
         add_row(row_loc(&CHILD, &[0], slot, 0, FSTATE_STAR, 0));
         m.kbc().aux = aux;
         m.kbc().answer = Box::new(move |s, _| {
@@ -2136,11 +2174,7 @@ mod tests {
                 vec![]
             }
         });
-        let dev = config_rootfound(b"pckbc", &crate::dev::device::Aux::Typed(&())).expect("pckbc0");
-        let sc = dev.softc().downcast_ref::<PckbcSoftc>().expect("softc");
-        let t = sc.id().expect("attached");
-        assert_eq!(t.xname(), "pckbc0");
-        m.keep(t);
+        let (_, t) = m.attach();
         let found = (0..2)
             .filter_map(|i| CHILD_UNITS.get(i))
             .filter_map(|d| {
@@ -2153,7 +2187,6 @@ mod tests {
 
     #[test]
     fn a_controller_finds_what_is_on_its_slots() {
-        assert_ne!(FSTATE_STAR, FSTATE_NOTFOUND);
         let (m, t, found) = attached(&[-1], &[Kbd, Aux], true);
         assert_eq!(found, [Kbd, Aux]);
         assert!(t.haveaux() && t.active(Kbd) && t.active(Aux));

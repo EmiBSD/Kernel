@@ -17,12 +17,8 @@
 /* </LICENSES> */
 
 /* <CODE> */
-//! The devices on `pckbc(4)`'s slots: OpenBSD `sys/dev/pckbc/`: the PS/2 keyboard
-//! (`pckbd`, its console and bell hooks in `pckbdvar`) and the PS/2 mouse and touchpads (`pms`). Their
-//! commands and answers and the layouts are in `sys/kernel/dev/pckbc/` since N10.6.1.
+//! The PS/2 mouse and touchpads (`pms`), which wait for their redesign: the keyboard and the registers
+//! are in `sys/kernel/dev/pckbc/` since N10.6.1.
 
-pub mod pckbd;
-#[forbid(unsafe_code)]
-pub mod pckbdvar;
 pub mod pms;
 /* </CODE> */

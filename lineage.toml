@@ -9463,20 +9463,6 @@ status = "inherited"
 notes = "M16a: vmwpvs(4), whole file, amd64 GENERIC only; QEMU's pvscsi has no VMWPVS_CMD_CONFIG, so attach stops at 'get configuration failed' exactly as OpenBSD 8.0 does on the same QEMU (smoke-vmwpvs); a completion naming no opening panics where the C indexes past sc_ccbs; a CDB over 16 bytes is cut to the request's 16"
 
 [[module]]
-rust = "sys/frozen/dev/pckbc/pckbd.rs"
-lz = ["sys/dev/pckbc/pckbd.rs"]
-status = "adapted"
-adapted_by = ["sys/frozen/sys/staticcell.rs"]
-notes = "M16d: the whole file but sparc64's: probe (reset, the PC's GETID retry and no-PS/2 check by MACHINE_PC), attach (XT translation or set 2/3 fallback, disabled until wskbd enables it, wskbd child with KB_US|KB_DEFAULT and audiocookie null), enable, set_leds, input with the set 2 tables (pckbd_xtbl2_ext kept as the C has it, 127 entries, one off from its 0x00 row: external bug, unused when the 8042 translates, as QEMU's does), decode (E0/E1, Pause, typematic), ioctl (GTYPE, SETLEDS, GETLEDS, COMPLEXBELL, SETMODE), the bell hook (pckbd_bell, pckbd_hookup_bell for pcppi, a StaticCell), the console path (pckbd_cnattach, cngetc, cnpollc, cnbell: ported, unused, the console is serial); WSDISPLAY_COMPAT_RAWKBD compiled unconditionally as hidkbd.rs; sparc64's pckbd_xtbl3 and DEBUG messages not compiled; host tests of the decoding and a reference-backed test of both tables"
-
-[[module]]
-rust = "sys/frozen/dev/pckbc/pckbdvar.rs"
-lz = ["sys/dev/pckbc/pckbdvar.rs"]
-status = "inherited"
-license = "none"
-notes = "M16d: the two prototypes, re-exports of pckbd.rs's pckbd_cnattach and pckbd_hookup_bell (with the PckbdBellFn type)"
-
-[[module]]
 rust = "sys/frozen/dev/pckbc/pms.rs"
 lz = ["sys/dev/pckbc/pms.rs"]
 status = "adapted"
@@ -56497,6 +56483,108 @@ lz = "sys/dev/ic/pckbcvar.rs::PckbcInternal::default"
 native = []
 kind = "dropped"
 reason = "no Default is needed"
+
+[[module]]
+rust = "sys/kernel/dev/pckbc/pckbd.rs"
+crate = "kernel"
+lz = ["sys/dev/pckbc/pckbd.rs", "sys/dev/pckbc/pckbdvar.rs"]
+status = "redesigned"
+notes = "N10.6.1: a Driver on pckbc(4)'s keyboard slot whose input is a PckbcInput and whose decoder is a value; pckbd_cnattach is not called while the console is com0 (N10.6.2)"
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::PckbdInternal"
+native = ["Internal", "Keys"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::PckbdInternal::new"
+native = ["Internal::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::PckbdInternal::default"
+native = []
+kind = "dropped"
+reason = "a keyboard is made with its controller and its slot"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::PCKBD_CA"
+native = ["PckbdDriver"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::PCKBD_ACCESSOPS"
+native = ["PckbdOps"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::PCKBD_CD"
+native = ["PCKBD_UNITS"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_cookie"
+native = ["pckbd_accessops"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_wskbddev"
+native = ["PckbdCore"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbdactivate"
+native = ["PckbdDriver::activate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_set_xtscancode"
+native = ["Internal::set_xtscancode"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_scancode_translate"
+native = ["Keys::translate"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_decode"
+native = ["Keys::decode"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_init"
+native = ["Internal::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_set_leds"
+native = ["PckbdOps::set_leds"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_input"
+native = ["PckbdHandler::input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_cons_cookie"
+native = ["PCKBD_CONSDATA"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_cngetc"
+native = ["PckbdCons::getc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_cnpollc"
+native = ["PckbdCons::pollc"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/pckbc/pckbd.rs::pckbd_cnbell"
+native = ["PckbdCons::bell"]
+kind = "renamed"
 
 [[module]]
 rust = "sys/kernel/dev/isa/pckbc_isa.rs"

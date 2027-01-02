@@ -2590,7 +2590,7 @@ pub(crate) mod tests {
     }
 
     /// Every queued event of `evar`, read as `read(2)` reads them, emptying the queue.
-    fn read_all(evar: &Wseventvar<Kg>) -> Vec<WsconsEvent> {
+    pub(crate) fn read_all(evar: &Wseventvar<Kg>) -> Vec<WsconsEvent> {
         const EV: usize = size_of::<WsconsEvent>();
         let mut r = Reader {
             room: EV * WSEVENT_QSIZE as usize,

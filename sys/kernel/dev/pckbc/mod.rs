@@ -18,9 +18,10 @@
 
 /* <CODE> */
 //! The devices on the PC's keyboard controller (N10.6.1), OpenBSD's `sys/dev/pckbc/`: the PS/2
-//! keyboard's commands and answers (`pckbdreg`) and layouts (`wskbdmap_mfii`), the PS/2 mouse's
-//! commands and answers and the touchpads' (`pmsreg`).
+//! keyboard, pckbd(4) (`pckbd`), its commands and answers (`pckbdreg`) and its layouts
+//! (`wskbdmap_mfii`); the commands and answers of the PS/2 mouse and the touchpads (`pmsreg`).
 
+pub mod pckbd;
 pub mod pckbdreg;
 pub mod pmsreg;
 #[rustfmt::skip] // generated from the C, licence block verbatim
