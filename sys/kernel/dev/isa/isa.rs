@@ -183,7 +183,8 @@
 //! - The bus's DMA is not here (N10.6.12, isadma(4)): `isaattach` maps the delay port alone, as the
 //!   C without `isadma`, and no channel is taken for a child that asks for one. The boot says so.
 //! - ISA PnP is not in amd64's GENERIC, so `isapnp_isa_attach_hook` and the PnP members of
-//!   `struct isa_attach_args` (`ipa_*` beyond the first of each) are not here.
+//!   `struct isa_attach_args` (`ipa_*` beyond the first of each, but for a second interrupt) are not
+//!   here.
 //! - `isamatch` does not ask `acpi_legacy_free`, which is 0 here.
 //! - A probe that says a device is there and not how many ports it has (`ia_iosize`) is told so
 //!   for every row, plain or starred, and its device attaches with none (OPENBSD_BUGS row 1687).
@@ -251,6 +252,9 @@ pub struct IsaRes {
     pub msize: i32,
     /// `ia_irq`: its interrupt; `None` is `IRQUNK`.
     pub irq: Option<i32>,
+    /// `ipa_irq[1]`: the second interrupt of a device with two (pckbc(4)). A probe claims it; no
+    /// row asks for one, and the bus checks the first alone.
+    pub irq2: Option<i32>,
     /// `ia_drq`, `ia_drq2`: its DMA channels; `None` is `DRQUNK`.
     pub drq: [Option<i32>; 2],
 }
@@ -270,6 +274,7 @@ impl IsaRes {
             msize: cf.loc(3).unwrap_or(0) as i32,
             // The second controller's line is where the first one's 2 went.
             irq: known(4).map(|irq| if irq == 2 { 9 } else { irq }),
+            irq2: None,
             drq: [known(5), known(6)],
         }
     }
@@ -291,7 +296,7 @@ impl fmt::Display for IsaRes {
         if self.msize > 1 {
             write!(f, "/{}", self.msize)?;
         }
-        if let Some(irq) = self.irq {
+        for irq in [self.irq, self.irq2].into_iter().flatten() {
             write!(f, " irq {irq}")?;
         }
         for (name, drq) in ["drq", "drq2"].iter().zip(self.drq) {
@@ -533,6 +538,16 @@ mod tests {
                     ..asked
                 },
                 " port 0x3f8/6 irq 6 drq 2 drq2 5",
+            ),
+            (
+                IsaRes {
+                    iobase: Some(0x60),
+                    iosize: Some(5),
+                    irq: Some(1),
+                    irq2: Some(12),
+                    ..asked
+                },
+                " port 0x60/5 irq 1 irq 12",
             ),
         ] {
             assert_eq!(res.to_string(), want);

@@ -56,7 +56,9 @@ use word::Port;
 
 /// The host double's per-thread port space, for the tests of the drivers.
 #[cfg(not(target_os = "none"))]
-pub use crate::arch::current::pio::{peek, poke, port_test_reset, written};
+pub use crate::arch::current::pio::{
+    TestDevice, peek, poke, port_test_device, port_test_reset, written,
+};
 
 /// The size of the port space: the ports are 16 bits (the C's `ioport_ex` goes from 0 to
 /// `0xffff`).
@@ -445,6 +447,36 @@ pub(crate) mod tests {
         assert_eq!(peek(0x1f4), 0xff);
         let mut none: [u8; 0] = [];
         p.read_multi(R8, &mut none);
+    }
+
+    #[test]
+    fn a_test_s_device_answers_at_its_ports() {
+        use core::cell::RefCell;
+        use std::rc::Rc;
+
+        /// Counts its reads and keeps the last byte that it is told.
+        struct Counter(u8, u8);
+        impl TestDevice for Counter {
+            fn read(&mut self, _port: u16) -> u8 {
+                self.0 += 1;
+                self.0
+            }
+            fn write(&mut self, _port: u16, v: u8) {
+                self.1 = v;
+            }
+        }
+        port_test_reset();
+        let dev = Rc::new(RefCell::new(Counter(0, 0)));
+        port_test_device(0x60..0x61, dev.clone());
+        let p = SPACE.map::<TestRegs>(0x60, TestRegs::SIZE).unwrap();
+        assert_eq!([p.read_at::<u8>(0), p.read_at::<u8>(0)], [1, 2]);
+        assert_eq!(p.read_at::<u8>(1), 0xff);
+        p.write_at::<u8>(0, 0x5a);
+        p.write_at::<u8>(1, 0xa5);
+        assert_eq!((dev.borrow().1, peek(0x61)), (0x5a, 0xa5));
+        assert_eq!(written(), vec![(0x60, 0x5a), (0x61, 0xa5)]);
+        port_test_reset();
+        assert_eq!(p.read_at::<u8>(0), 0xff);
     }
 
     #[test]
