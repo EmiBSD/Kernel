@@ -101,8 +101,9 @@
 //!   itself, and takes the mutex once for each byte, where the C has the kernel lock all along: a
 //!   printer that is not ready would otherwise hold up the clock.
 //! - `sc_state`'s bits are [`State`] and `busy`. `lpt_activate`'s waits have no lock either.
-//! - [`Lpt::detach`] is what a bus whose cards come and go needs: nobody is left in the driver, no
-//!   tick, and the registers are given back.
+//! - [`Lpt::detach`] is what a bus whose cards come and go needs: nobody comes in any more, no tick is
+//!   left, and the registers are given back. Who slept in an open or a write may still be on its way
+//!   out with its `EIO`: it holds the counted [`Lpt`], which goes with the last of them.
 
 use core::marker::PhantomData;
 use core::ptr;
@@ -768,13 +769,13 @@ impl Lpt {
     pub fn activate(&self, act: i32) {
         match act {
             DVACT_SUSPEND => self.tick_off(),
-            DVACT_RESUME => self.resume(),
+            DVACT_RESUME => self.resume(delay),
             _ => {}
         }
     }
 
-    /// `DVACT_RESUME`.
-    fn resume(&self) {
+    /// `DVACT_RESUME`, `wait` being `delay(9)`.
+    fn resume(&self, wait: impl Fn(u32)) {
         let l = self.line.lock();
         l.set_control(LPC_NINIT);
         if l.state == State::Closed {
@@ -793,7 +794,7 @@ impl Lpt {
                 return;
             }
             drop(l);
-            delay(STEP * 1000);
+            wait(STEP * 1000);
             l = self.line.lock();
             if !l.is(session) {
                 return;
@@ -807,8 +808,11 @@ impl Lpt {
         wakeup(self.chan());
     }
 
-    /// The card goes: every open of `unit` ends, nobody is left in the driver, and the registers are
-    /// given back. Its interrupt may still come until the attachment takes it away; it finds nothing.
+    /// The card goes: every open of `unit` ends and nobody comes in any more. Who slept in an open or a
+    /// write is woken and may still be on its way out after this: it holds the [`Lpt`], not the
+    /// softc's, and a write without the interrupt the registers too, until it returns; otherwise they
+    /// are given back here. The interrupt may still come until the attachment takes it away, and finds
+    /// nothing.
     pub fn detach<G: ProcGlue>(&self, unit: i32) {
         let regs = {
             let mut l = self.line.lock();
@@ -1619,6 +1623,35 @@ pub(crate) mod tests {
             drop((arg, sc, b.made.borrow_mut().pop()));
             assert_eq!(testutil::malloc_out(M_DEVBUF), before);
         }
+    }
+
+    #[test]
+    fn a_printer_that_is_not_ready_after_a_sleep_ends_who_waits_for_it() {
+        let b = Bench::new();
+        let sc = b.lpt("lptr0", 0);
+        assert_eq!(sc.open(0), Ok(()));
+        b.says(READY & !LPS_SELECT);
+        let (other, waited) = (sc.clone(), Rc::new(Cell::new(0)));
+        let msecs = waited.clone();
+        let n = at_sleep(&sc, move |_| {
+            other.activate(DVACT_SUSPEND);
+            other.resume(|usecs| msecs.set(msecs.get() + usecs / 1000));
+            assert_eq!(state(&other), State::Closed);
+        });
+        assert_eq!(write(&sc, b"asleep"), (6, Err(Errno::EIO)));
+        assert_eq!((n.get(), waited.get()), (1, TIMEOUT));
+        assert!(!ticks(&sc));
+        assert!(sc.line.lock().block.is_none());
+        assert!(b.paper().is_empty());
+
+        // The program's close finds nothing to do; the printer is ready again, and so is the port.
+        sc.close();
+        b.says(READY);
+        assert_eq!(sc.open(0), Ok(()));
+        by_interrupt(&sc);
+        assert_eq!(write(&sc, b"awake"), (0, Ok(())));
+        assert_eq!(b.paper(), b"awake");
+        sc.close();
     }
 
     #[test]
