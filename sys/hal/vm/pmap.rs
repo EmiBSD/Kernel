@@ -1258,8 +1258,15 @@ static LOADED_N: AtomicUsize = AtomicUsize::new(0);
 /// `uvm_page_physload(start, end, ..)`'s record for [`frame_is_kernel_memory`]: the physical
 /// range `[start, end)` is RAM the page system was given, whatever it later steals from it
 /// (the root page tables, the page array) or hands out. Called by the page system's
-/// `uvm_page_physload`; a record only ever widens what is refused.
+/// `uvm_page_physload`; a record only ever widens what is refused. On amd64 memory that the
+/// console's screen was mapped over before stops the machine here (`map_early`).
 pub fn note_loaded_ram(start: Paddr, end: Paddr) {
+    // amd64: what the console draws on since before the memory was known is not memory.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    crate::arch::current::pmap::early::not_the_screen(
+        &(start.as_usize()..end.as_usize()),
+        "memory",
+    );
     // Read only by arm64's EFI runtime (`frame_is_kernel_memory`); nothing to keep elsewhere.
     #[cfg(target_arch = "aarch64")]
     {

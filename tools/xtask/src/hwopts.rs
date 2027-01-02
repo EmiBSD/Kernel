@@ -95,6 +95,8 @@
 //!   `--status 0` and rejects `rebooting...`, which `boot(9)` prints before every reset.
 //! - `--no-i8042` (`qemu`, `smoke`, N10.4.14, `smoke-reset`, amd64 only): the machine has no
 //!   keyboard controller, so its pulse resets nothing and `cpu_reset` comes to its last way.
+//! - `--no-vga` (`qemu`, `smoke`, N10.6.2, `smoke-noscreen`, amd64 only): the machine has no display
+//!   (`-vga none`), so the firmware has no screen to give.
 //! - `--nic MODEL` (`qemu`, `smoke`, M13): the NIC on QEMU's user network, the one that
 //!   is vio0 otherwise, is an Intel PRO/1000 of that model instead, for em(4): `e1000`
 //!   (82540EM), `e1000e` (82574L) or `igb` (82576); or `rtl8139`, QEMU's Realtek 8139C+,
@@ -138,9 +140,10 @@
 //!   read as text, for a boot whose console is the display and whose serial line says
 //!   nothing after the boot loader. QEMU gets the display (`--fb`, unless `--virtio-gpu`)
 //!   and the monitor socket; once a second while the VM runs, `screendump` writes
-//!   `screen.ppm` in the run directory and each 8x16 character cell is matched against the
-//!   kernel's Spleen 8x16 glyphs (`sys/dev/wsfont/spleen8x16.h` of the reference, read as
-//!   `just userland` reads it for `/root/font8x16.fnt`): the cell's commonest colour is its
+//!   `screen.ppm` in the run directory and each character cell is matched against the glyphs of the
+//!   kernel's Spleen font for a screen of that width, as `rasops_init` chooses it (8x16 up to 960
+//!   pixels, then 12x24, 16x32 and 32x64: [`screen_cell_of`]; `sys/dev/wsfont/spleen*.h` of the
+//!   reference): the cell's commonest colour is its
 //!   background, its other pixels the glyph, whatever the attribute's colours
 //!   ([`screen_text`]; the grid's origin is the one that matches the most cells). Every
 //!   TEXT must appear in one row of one of those pictures (the console scrolls, so a line
@@ -460,6 +463,9 @@ static PARALLEL_EXPECT: OnceLock<Vec<String>> = OnceLock::new();
 /// `--no-i8042`: this run's VMs have no keyboard controller (set once by `main`).
 static NO_I8042: OnceLock<()> = OnceLock::new();
 
+/// `--no-vga`: this run's VMs have no display (set once by `main`).
+static NO_VGA: OnceLock<()> = OnceLock::new();
+
 /// `--reboot`: this run's VMs restart on a guest reset (set once by `main`).
 static REBOOT: OnceLock<()> = OnceLock::new();
 
@@ -475,9 +481,9 @@ static SHOT_LINE: Mutex<Option<String>> = Mutex::new(None);
 /// `--screen-text ROW:COL:TEXT`: the text the screenshot must show on wsdisplay's grid.
 static SCREEN_TEXT: OnceLock<(usize, usize, String)> = OnceLock::new();
 
-/// `--screen-expect TEXT`: the texts, the glyphs they are read with ([`ScreenFont`]) and the
+/// `--screen-expect TEXT`: the texts, the fonts they are read with, one of each cell, and the
 /// run directory the socket and the picture go in.
-static SCREEN_EXPECT: OnceLock<(Vec<String>, ScreenFont, PathBuf)> = OnceLock::new();
+static SCREEN_EXPECT: OnceLock<(Vec<String>, Vec<ScreenFont>, PathBuf)> = OnceLock::new();
 
 /// What `--screen-expect` read so far: which texts were seen, the last picture's rows and
 /// the grid's origin once a picture showed glyphs.
@@ -495,8 +501,9 @@ struct ScreenRead {
     seen: Vec<bool>,
     /// The last picture's text, one string per row of cells, trailing blanks cut.
     rows: Vec<String>,
-    /// The grid's top-left pixel, fixed by the first picture that showed enough glyphs.
-    origin: Option<(usize, usize)>,
+    /// The size of the first picture that showed enough glyphs, and the top-left pixel of its grid,
+    /// which the others of that size have too.
+    origin: Option<((usize, usize), (usize, usize))>,
     /// When the screen was last read.
     at: Option<Instant>,
     /// How many pictures were read.
@@ -513,12 +520,28 @@ const SCREEN_WAIT: Duration = Duration::from_secs(10);
 /// The glyph cells a picture must match before its origin is kept for the next ones.
 const SCREEN_ORIGIN_CELLS: usize = 40;
 
-/// The width and height of a character cell `--screen-expect` reads (Spleen 8x16).
-const SCREEN_CELL: (usize, usize) = (8, 16);
+/// The width and height of the character cells of a screen `width` pixels wide: those of the font
+/// that `rasops_init` takes, the largest of which enough columns fit.
+const fn screen_cell_of(width: usize) -> (usize, usize) {
+    if width >= 120 * 32 {
+        (32, 64)
+    } else if width >= 120 * 16 {
+        (16, 32)
+    } else if width > 80 * 12 {
+        (12, 24)
+    } else {
+        (8, 16)
+    }
+}
 
-/// The printable characters of an 8x16 font by their glyph: rows of 8 pixels, leftmost in
-/// the most significant bit; the first character of a glyph two characters share wins.
-type ScreenFont = std::collections::HashMap<[u8; 16], char>;
+/// The printable characters of a font.
+struct ScreenFont {
+    /// Its width and height.
+    cell: (usize, usize),
+    /// Each character by its glyph: rows of whole bytes, the leftmost pixel in the most significant
+    /// bit; the first character of a glyph two characters share wins.
+    glyphs: std::collections::HashMap<Vec<u8>, char>,
+}
 
 /// A `--sendkey-after LINE --sendkeys KEYS` pair: the line, and the keys split at spaces.
 type Sendkeys = (String, Vec<String>);
@@ -716,6 +739,12 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
     if args.contains(&"--no-i8042") {
         let _ = NO_I8042.set(());
     }
+    if args.contains(&"--no-vga") {
+        if args.windows(2).any(|w| w == ["--arch", "arm64"]) {
+            return Err("--no-vga: amd64 only (arm64's virt has a display only when asked)".into());
+        }
+        let _ = NO_VGA.set(());
+    }
     if args.contains(&"--reboot") {
         let _ = REBOOT.set(());
     }
@@ -792,11 +821,18 @@ pub(crate) fn set(root: &Path, args: &[&str]) -> Result<()> {
         if !args.contains(&"--virtio-gpu") {
             let _ = FB.set(());
         }
-        let font = screen_font(&crate::userland::font8x16_of_reference(root)?);
+        let fonts = [0, 80 * 12 + 1, 120 * 16, 120 * 32]
+            .map(screen_cell_of)
+            .iter()
+            .map(|&cell| {
+                let glyphs = crate::userland::spleen_of_reference(root, cell.0, cell.1)?;
+                Ok(screen_font(cell, &glyphs))
+            })
+            .collect::<Result<Vec<_>>>()?;
         if let Ok(mut r) = SCREEN_READ.lock() {
             r.seen = vec![false; screen.len()];
         }
-        let _ = SCREEN_EXPECT.set((screen, font, boot::run_dir(root)));
+        let _ = SCREEN_EXPECT.set((screen, fonts, boot::run_dir(root)));
     }
     if let Some(w) = args.windows(2).find(|w| w[0] == "--nvme") {
         let _ = NVME.set(boot::run_dir(root).join(w[1]));
@@ -1335,6 +1371,9 @@ pub(crate) fn add_devices(cmd: &mut Command, root: &Path, arch: Arch) -> Result<
         }
         // QEMU merges the `-machine` options: this adds to the `-M` given.
         cmd.args(["-machine", "i8042=off"]);
+    }
+    if NO_VGA.get().is_some() {
+        cmd.args(["-vga", "none"]);
     }
     if let Some(dir) = IPMI.get() {
         if arch != Arch::Amd64 {
@@ -1958,7 +1997,7 @@ fn screen_pending() -> bool {
 /// `screendump` into `screen.ppm`, read as text ([`screen_text`]), and the texts found in
 /// its rows marked seen.
 fn poll_screen() -> Result<()> {
-    let Some((want, font, dir)) = SCREEN_EXPECT.get() else {
+    let Some((want, fonts, dir)) = SCREEN_EXPECT.get() else {
         return Ok(());
     };
     if !screen_pending() {
@@ -1992,9 +2031,16 @@ fn poll_screen() -> Result<()> {
     }
     let bytes = fs::read(&ppm_path).map_err(|e| format!("{}: {e}", ppm_path.display()))?;
     let ppm = parse_ppm(&bytes)?;
-    let (rows, origin, cells) = screen_text(&ppm, font, r.origin);
-    if r.origin.is_none() && cells >= SCREEN_ORIGIN_CELLS {
-        r.origin = Some(origin);
+    let size = (ppm.width, ppm.height);
+    let cell = screen_cell_of(ppm.width);
+    let font = fonts
+        .iter()
+        .find(|f| f.cell == cell)
+        .ok_or_else(|| format!("no font of {}x{}", cell.0, cell.1))?;
+    let fixed = r.origin.filter(|&(of, _)| of == size).map(|(_, at)| at);
+    let (rows, origin, cells) = screen_text(&ppm, font, fixed);
+    if fixed.is_none() && cells >= SCREEN_ORIGIN_CELLS {
+        r.origin = Some((size, origin));
     }
     r.pictures += 1;
     for (i, text) in want.iter().enumerate() {
@@ -2010,28 +2056,22 @@ fn poll_screen() -> Result<()> {
     Ok(())
 }
 
-/// The glyphs of the printable characters (`' '` to `'~'`) of `font`, an 8x16 font of
-/// glyph `c` at byte `16 * c` (`userland::font8x16_of_reference`).
-fn screen_font(font: &[u8]) -> ScreenFont {
-    let mut map = ScreenFont::new();
-    for c in b'!'..=b'~' {
-        let at = usize::from(c) * 16;
-        if let Some(g) = font
-            .get(at..at + 16)
-            .and_then(|g| <[u8; 16]>::try_from(g).ok())
-            && g.iter().any(|&b| b != 0)
-        {
-            map.entry(g).or_insert(char::from(c));
+/// The printable characters (`'!'` to `'~'`) of a font of `cell` pixels whose `glyphs` start at
+/// `' '` (`userland::spleen_of_reference`).
+fn screen_font(cell: (usize, usize), glyphs: &[u8]) -> ScreenFont {
+    let mut map = std::collections::HashMap::new();
+    for (c, g) in (b' '..=b'~').zip(glyphs.chunks_exact(cell.0.div_ceil(8) * cell.1)) {
+        if g.iter().any(|&b| b != 0) {
+            map.entry(g.to_vec()).or_insert(char::from(c));
         }
     }
-    map
+    ScreenFont { cell, glyphs: map }
 }
 
-/// The glyph of the 8x16 cell whose top-left pixel is (`x`, `y`): the pixels that are not
-/// the cell's commonest colour (its background) set, a row a byte, leftmost pixel in the
+/// The glyph of the `cw` by `ch` cell whose top-left pixel is (`x`, `y`): the pixels that are not
+/// the cell's commonest colour (its background) set, a row in whole bytes, the leftmost pixel in the
 /// most significant bit.
-fn screen_cell(ppm: &Ppm<'_>, x: usize, y: usize) -> [u8; 16] {
-    let (cw, ch) = SCREEN_CELL;
+fn screen_cell(ppm: &Ppm<'_>, x: usize, y: usize, (cw, ch): (usize, usize)) -> Vec<u8> {
     let at = |px: usize, py: usize| {
         let o = (py * ppm.width + px) * 3;
         [ppm.rgb[o], ppm.rgb[o + 1], ppm.rgb[o + 2]]
@@ -2047,27 +2087,28 @@ fn screen_cell(ppm: &Ppm<'_>, x: usize, y: usize) -> [u8; 16] {
         }
     }
     let bg = counts.iter().max_by_key(|&&(_, n)| n).map(|&(c, _)| c);
-    let mut g = [0u8; 16];
-    for (dy, row) in g.iter_mut().enumerate() {
+    let stride = cw.div_ceil(8);
+    let mut g = vec![0u8; stride * ch];
+    for (dy, row) in g.chunks_exact_mut(stride).enumerate() {
         for dx in 0..cw {
             if Some(at(x + dx, y + dy)) != bg {
-                *row |= 0x80 >> dx;
+                row[dx / 8] |= 0x80 >> (dx % 8);
             }
         }
     }
     g
 }
 
-/// The text of `ppm` on a grid of 8x16 cells: one string per row of cells (a blank cell is
+/// The text of `ppm` on a grid of `font`'s cells: one string per row of cells (a blank cell is
 /// a space, a cell that matches no glyph of `font` U+FFFD, trailing blanks cut), the grid's
 /// origin, and how many cells matched a glyph. The origin is `fixed`, or else the one of the
-/// 128 within a cell that matches the most cells (rasops centres its grid on the screen).
+/// pixels of a cell that matches the most cells (rasops centres its grid on the screen).
 fn screen_text(
     ppm: &Ppm<'_>,
     font: &ScreenFont,
     fixed: Option<(usize, usize)>,
 ) -> (Vec<String>, (usize, usize), usize) {
-    let (cw, ch) = SCREEN_CELL;
+    let (cw, ch) = font.cell;
     let read = |(ox, oy): (usize, usize)| {
         let mut rows = Vec::new();
         let mut matched = 0;
@@ -2076,10 +2117,10 @@ fn screen_text(
             let mut row = String::new();
             let mut x = ox;
             while x + cw <= ppm.width {
-                let g = screen_cell(ppm, x, y);
-                row.push(if g == [0; 16] {
+                let g = screen_cell(ppm, x, y, font.cell);
+                row.push(if g.iter().all(|&b| b == 0) {
                     ' '
-                } else if let Some(&c) = font.get(&g) {
+                } else if let Some(&c) = font.glyphs.get(&g) {
                     matched += 1;
                     c
                 } else {
@@ -2643,11 +2684,11 @@ mod tests {
         let b = [
             0, 0x7c, 0x42, 0x42, 0x7c, 0x42, 0x42, 0x42, 0x7c, 0, 0, 0, 0, 0, 0, 0,
         ];
-        let mut raw = vec![0u8; 256 * 16];
-        raw[0x41 * 16..0x42 * 16].copy_from_slice(&a);
-        raw[0x42 * 16..0x43 * 16].copy_from_slice(&b);
-        let font = screen_font(&raw);
-        assert_eq!(font.len(), 2, "blank glyphs are left out");
+        let mut raw = vec![0u8; 224 * 16];
+        raw[0x21 * 16..0x22 * 16].copy_from_slice(&a);
+        raw[0x22 * 16..0x23 * 16].copy_from_slice(&b);
+        let font = screen_font((8, 16), &raw);
+        assert_eq!(font.glyphs.len(), 2, "blank glyphs are left out");
         // A 3x1 grid of 8x16 cells at 3,5 on a 30x23 screen: 'A' white on blue, 'B' grey on
         // black (the kernel's attribute and the user's), then a cell whose glyph is unknown.
         let (w, h) = (30, 23);
@@ -2679,6 +2720,59 @@ mod tests {
         let (rows, _, matched) = screen_text(&ppm, &font, Some((0, 0)));
         assert_eq!(matched, 0, "a wrong origin matches nothing");
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn a_wide_screen_is_read_with_the_font_that_rasops_takes_there() {
+        // The widths at which the kernel's `rasops_init` takes another font.
+        for (width, cell) in [
+            (640, (8, 16)),
+            (800, (8, 16)),
+            (960, (8, 16)),
+            (961, (12, 24)),
+            (1280, (12, 24)),
+            (1919, (12, 24)),
+            (1920, (16, 32)),
+            (3839, (16, 32)),
+            (3840, (32, 64)),
+        ] {
+            assert_eq!(screen_cell_of(width), cell, "{width}");
+        }
+        // 'A' and 'B' of 12x24, with ink in the fourth bit of a row's second byte, the last column.
+        let glyph = |c: u8| -> Vec<u8> {
+            (0..24u8)
+                .flat_map(|y| match y {
+                    4..20 => [0x18 ^ y, (c << 4) | 0x10],
+                    _ => [0, 0],
+                })
+                .collect()
+        };
+        let mut raw = vec![0u8; 224 * 48];
+        for c in [0x21u8, 0x22] {
+            raw[usize::from(c) * 48..][..48].copy_from_slice(&glyph(c));
+        }
+        let font = screen_font((12, 24), &raw);
+        // Two cells, a blank one between them, at 4,4 of a 48x40 picture.
+        let (w, h) = (48, 40);
+        let mut rgb = vec![0u8; w * h * 3];
+        for (col, c) in [(0, 0x21), (2, 0x22)] {
+            for (dy, row) in glyph(c).chunks(2).enumerate() {
+                for dx in (0..12).filter(|dx| row[dx / 8] & (0x80 >> (dx % 8)) != 0) {
+                    let o = ((4 + dy) * w + 4 + col * 12 + dx) * 3;
+                    rgb[o..o + 3].copy_from_slice(&[0xc7; 3]);
+                }
+            }
+        }
+        let ppm = Ppm {
+            width: w,
+            height: h,
+            rgb: &rgb,
+        };
+        let (rows, origin, matched) = screen_text(&ppm, &font, None);
+        assert_eq!(
+            (rows, origin, matched),
+            (vec!["A B".to_string()], (4, 4), 2)
+        );
     }
 
     #[test]

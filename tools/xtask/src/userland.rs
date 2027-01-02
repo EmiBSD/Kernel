@@ -811,11 +811,10 @@ pub(crate) fn with_ctx<R>(
     f(&ctx)
 }
 
-/// The kernel's Spleen 8x16 font from the reference's `spleen8x16.h`, as
-/// `/root/font8x16.fnt` holds it (`ramdisk::font8x16`: glyph `c` at byte `16 * c`, 0 to 31
-/// blank): the glyphs `hwopts`' `--screen-expect` reads the screen with.
-pub(crate) fn font8x16_of_reference(root: &Path) -> Result<Vec<u8>> {
-    ramdisk::font8x16_of(&openbsd_src(root)?)
+/// The glyphs of the kernel's Spleen font of `w` by `h` pixels, from the reference's header
+/// (`ramdisk::spleen`: from `' '` on), which `hwopts`' `--screen-expect` reads the screen with.
+pub(crate) fn spleen_of_reference(root: &Path, w: usize, h: usize) -> Result<Vec<u8>> {
+    ramdisk::spleen_of(&openbsd_src(root)?, w, h)
 }
 
 /// `cargo xtask userland --arch A`.

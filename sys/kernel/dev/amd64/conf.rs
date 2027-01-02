@@ -106,6 +106,9 @@ use crate::proc::ProcGlue;
 use crate::tty::pty::{PtcDev, PtmDev, PtsDev};
 use crate::tty::tty_tty::CttyDev;
 
+/// wsdisplay(4)'s character major, which the console needs before the switch is made.
+pub const WSDISPLAYMAJOR: u32 = 12;
+
 /// fuse(4)'s row, `cdev_fuse_init(NFUSE,fuse)`.
 #[cfg(feature = "fuse")]
 const fn fuse<G: ProcGlue>() -> &'static dyn CharDevice<G> {
@@ -343,7 +346,7 @@ mod tests {
         (8, "com", Some(spec::cdev_is::<TestGlue, ComDev<TestGlue>>)),
         (9, "fd", None),
         (10, "vmm", None),
-        (12, "wsdisplay", Some(spec::cdev_is::<TestGlue, WsdisplayDev<TestGlue>>)),
+        (WSDISPLAYMAJOR, "wsdisplay", Some(spec::cdev_is::<TestGlue, WsdisplayDev<TestGlue>>)),
         (13, "sd", Some(spec::cdev_is::<TestGlue, SdDev<TestGlue>>)),
         (14, "st", None),
         (15, "cd", Some(spec::cdev_is::<TestGlue, CdDev<TestGlue>>)),

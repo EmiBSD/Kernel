@@ -12,7 +12,7 @@
 # was adopted; /progress measures its pace from them. Written once by hand; `--write` keeps them.
 
 [ratchet]
-forbid_floor = 975
+forbid_floor = 977
 legacy_baseline = 8748
 hal_ceiling = 600
 baseline_date = "2026-10-10"

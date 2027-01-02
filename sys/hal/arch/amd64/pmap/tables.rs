@@ -169,8 +169,8 @@ pub(super) const fn entry_pa(e: u64) -> Paddr {
     Paddr::new((e & pg_frame()) as usize)
 }
 
-/// Sets the direct map's bounds, from the bootstrap alone: the first `size` bytes of the physical
-/// addresses are mapped from `base` on.
+/// Sets the direct map's bounds, from the bootstrap and, before it, the early mapping alone: the
+/// first `size` bytes of the physical addresses are mapped from `base` on.
 pub(super) fn set_direct_map(base: usize, size: usize) {
     DIRECT_BASE.store(base, Ordering::Relaxed);
     DIRECT_END.store(base + size, Ordering::Relaxed);

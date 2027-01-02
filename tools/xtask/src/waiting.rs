@@ -35,7 +35,6 @@ use crate::{Result, optional_flag};
 /// `smoke-`.
 const STEPS: &str = "\
 N10.5.6 cd80
-N10.6.2 fb wscons kbd pckbc-tty bell
 N10.6.4 puc lpt
 N10.6.6 wd
 N10.6.7 siop vmwpvs

@@ -54,9 +54,10 @@
 //! LZ: sys/arch/amd64/amd64/mainbus.rs@e8249449d905
 //!
 //! ## Deviations
-//! - Of the children, bios0, the boot CPU, the PCI buses and isa0 attach. The others are each a visible
-//!   gap where the C has it, which names its step: `efifb_cnremap` and efifb0 (N10.6.2), ipmi0
-//!   (N10.6.13).
+//! - Of the children, bios0, the boot CPU, the PCI buses, isa0 and efifb0 attach. ipmi0 is a visible
+//!   gap where the C has it, which names its step (N10.6.13).
+//! - `efifb_cnremap`, the first thing that the C does here, has nothing to do: the console's mapping of
+//!   the screen is good until efifb0 attaches (`kernel::dev::amd64::efifb`).
 //! - `setperf_setup` and `mp_setperf_init` (the processors' speeds), pvbus0 and vmm0 are not of N10:
 //!   one line says it.
 //!
@@ -67,14 +68,16 @@
 
 use core::sync::atomic::Ordering;
 
+use crate::base::amd64::machdep::bios_efiinfo;
 use crate::base::prf::{Str, printf, unported};
 use crate::dev::acpi::acpi::ACPI_HASPCI;
 use crate::dev::amd64::acpipci::{acpipci_attach_busses, pci_found};
 use crate::dev::amd64::cpu::{CpuArgs, Role, primary_is_present, replacemds};
+use crate::dev::amd64::efifb::efifb_cb_found;
 use crate::dev::amd64::ioapic::ApicArgs;
 use crate::dev::amd64::isa_machdep::{ISA_CHIPSET, isa_has_been_seen};
 use crate::dev::amd64::pci_machdep::{PCI, PCI_BUS_DMA_TAG, pci_init_extents};
-use crate::dev::autoconf::config_found;
+use crate::dev::autoconf::{config_found, device_mainbus};
 use crate::dev::device::{
     Aux, Bus, CD_COCOVM, DV_DULL, DevRef, Devclass, Driver, Ident, Match, Root, Typed, UNCONF,
     UnitTable,
@@ -91,6 +94,8 @@ pub enum MainbusArgs {
     Cpu(CpuArgs),
     /// `mba_aaa`: an I/O APIC.
     Ioapic(ApicArgs),
+    /// `mba_eaa`: the firmware's screen (`struct efifb_attach_args`, which has only its name).
+    Efifb,
 }
 
 impl MainbusArgs {
@@ -100,6 +105,7 @@ impl MainbusArgs {
             Self::Bios => b"bios",
             Self::Cpu(_) => b"cpu",
             Self::Ioapic(_) => b"ioapic",
+            Self::Efifb => b"efifb",
         }
     }
 }
@@ -145,7 +151,6 @@ impl Driver for MainbusDriver {
 fn mainbus_attach(dev: &DevRef) {
     printf(format_args!("\n"));
 
-    let _ = unported!("amd64 gap N10.6.2: efifb_cnremap");
     found(dev, &MainbusArgs::Bios);
     let _ = unported!("amd64 gap N10.6.13: ipmi0 at mainbus0");
     cpu_attach_primary(dev);
@@ -155,7 +160,7 @@ fn mainbus_attach(dev: &DevRef) {
     pci_attach(dev);
     isa_attach(dev);
     let _ = unported!("vmm0 at mainbus0");
-    let _ = unported!("amd64 gap N10.6.2: efifb0 at mainbus0");
+    efifb_attach(dev);
     hal::cpu::codepatch::disable();
 }
 
@@ -163,6 +168,20 @@ fn mainbus_attach(dev: &DevRef) {
 fn found(dev: &DevRef, args: &MainbusArgs) {
     let print = |_: &Aux<'_>, pnp: Option<&[u8]>| mainbus_print(args.busname(), pnp);
     let _ = config_found(dev, &Aux::Typed(args), Some(&print));
+}
+
+/// `efifb0 at mainbus0`: the screen of a machine whose firmware is EFI, or coreboot's.
+fn efifb_attach(dev: &DevRef) {
+    if bios_efiinfo().is_some() || efifb_cb_found() {
+        found(dev, &MainbusArgs::Efifb);
+    }
+}
+
+/// `mainbus_efifb_reattach`: efifb0 once more, for a display driver that gives the screen back.
+pub fn mainbus_efifb_reattach() {
+    if let Some(mainbus) = device_mainbus() {
+        efifb_attach(&mainbus);
+    }
 }
 
 /// The boot CPU, unless acpi0 has attached it (`CPUF_PRESENT`).

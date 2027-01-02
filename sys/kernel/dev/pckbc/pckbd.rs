@@ -814,8 +814,7 @@ pub fn pckbd_hookup_bell(func: PckbdBellFn, arg: AnyArc) {
 }
 
 /// `pckbd_cnattach`: the keyboard of `tag` is the console's. It is
-/// [`pckbc_cnattach`](crate::dev::ic::pckbc::pckbc_cnattach)'s `kbd`, which nothing calls while the
-/// console is `com0` (N10.6.2).
+/// [`pckbc_cnattach`](crate::dev::ic::pckbc::pckbc_cnattach)'s `kbd`.
 pub fn pckbd_cnattach<G: ProcGlue>(tag: &'static Pckbc) -> Result<(), Errno> {
     if let Err(_again) = PCKBD_CONSDATA.set(Internal::new(tag, PckbcSlot::Kbd))
         && let Some(t) = PCKBD_CONSDATA.get()

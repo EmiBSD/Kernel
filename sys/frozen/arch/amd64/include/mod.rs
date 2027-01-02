@@ -26,7 +26,6 @@ pub use sysdefs::dev::biosvar;
 pub mod cpu;
 pub mod cpufunc;
 pub use sysdefs::dev::disklabel;
-pub use hal::arch::amd64::include::efifbvar;
 pub use hal::arch::amd64::include::frame;
 pub mod i82489reg;
 pub use hal::arch::amd64::include::i8259;

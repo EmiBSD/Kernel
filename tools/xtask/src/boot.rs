@@ -970,7 +970,7 @@ fn smoke_once(
     let mut typist = efiboot
         .boot_line
         .as_deref()
-        .map(|line| crate::efiboot::BootTypist::new(arch, line));
+        .map(|line| crate::efiboot::BootTypist::new(arch, line).with_gop(efiboot.gop));
     // A `{break}` in a send needs the serial multiplexer's escape (`hwopts::sends_break`).
     let serial = if crate::hwopts::sends_break(sends) {
         "mon:stdio"
@@ -1019,6 +1019,9 @@ fn smoke_once(
     let mut search_from = 0;
     // The typist of the next send, when it is a line at amd64's `boot> `.
     let mut at_prompt: Option<crate::efiboot::BootTypist> = None;
+    // Until the boot line is typed the screen is boot(8)'s, which is not in the kernel's font: no
+    // picture is read, so the typist's characters do not wait for one.
+    let mut in_loader = typist.is_some();
     let mut heartbeat = Heartbeat::new();
     let exit = loop {
         heartbeat.tick(arch.name(), transcript.lock().map(|t| t.len()).unwrap_or(0));
@@ -1029,12 +1032,17 @@ fn smoke_once(
                 .lock()
                 .ok()
                 .and_then(|t| typist.poll(&t, Instant::now()));
+            if let Some(why) = typist.refused() {
+                unsaid = Some(format!("{why}; {}", how_it_was(&mut child, Duration::ZERO)));
+                break None;
+            }
             if let (Some(text), Some(stdin)) = (due, stdin.as_mut()) {
                 if let Err(e) = send_paced(stdin, &text) {
                     unsaid = Some(not_said(&mut child, "the boot line", &e));
                     break None;
                 }
                 if text.ends_with('\n') {
+                    in_loader &= efiboot.boot_line.as_deref() != Some(typist.line());
                     println!(
                         "xtask: typed {:?} at {:?} after {:.1}s",
                         typist.line(),
@@ -1112,7 +1120,7 @@ fn smoke_once(
                 break None;
             }
         }
-        if crate::hwopts::monitor_pending() {
+        if !in_loader && crate::hwopts::monitor_pending() {
             let text = transcript
                 .lock()
                 .map(|t| String::from_utf8_lossy(&t).into_owned())

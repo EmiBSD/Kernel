@@ -21,7 +21,7 @@
 //! `qemu`): the frame buffer's half of `kernel::selftest`, beside its drivers since N7.9a/c
 //! (U80).
 //!
-//! A display driver of the kernel (simplefb, viogpu) records its device and its rasops info
+//! A display driver of the kernel (simplefb, viogpu, efifb) records its device and its rasops info
 //! once `rasops_init` has laid the screen out ([`fb_attached`]; the first one wins), where it
 //! finds its `wsdisplay` child. After autoconfiguration (the boot glue, behind the command
 //! line's `selftest=fb`) [`fb_check`] draws `EmiBSD M13` on a new screen of that info, as
@@ -57,7 +57,7 @@ pub const FB_TEXT: &[u8] = b"EmiBSD M13";
 
 /// The first frame buffer that attached.
 pub struct FbAttached {
-    /// The device's name (`simplefb0`, `viogpu0`).
+    /// The device's name (`simplefb0`, `viogpu0`, `efifb0`).
     xname: [u8; 16],
     /// Its rasops info, laid out by `rasops_init`.
     ri: &'static RasopsInfo,
