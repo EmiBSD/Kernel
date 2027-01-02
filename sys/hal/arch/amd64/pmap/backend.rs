@@ -228,11 +228,13 @@ use super::super::include::vmparam::{
 };
 use super::super::mptramp::keep_start_pages;
 use super::super::switch::{proc_pmap_word, record_pmap, with_curpcb};
+use super::early::not_the_screen;
 use super::layout::{
-    L2_BASE, L3_BASE, L4_BASE, NDML2_ENTRIES, NKPTP_INITIALIZER, NKPTPMAX_INITIALIZER, NPDPG,
-    NTOPLEVEL_PDES, PDIR_SLOT_PTE, PG_PMAP_WC, PG_PVLIST, PG_W, PMAP_EFI, PMAP_NOCACHE,
-    PMAP_NOCRYPT, PMAP_PA_MASK, PMAP_WC, PTE_BASE, PTP_LEVELS, PTP_SHIFTS, direct_map_gigabytes,
-    direct_map_tables, pl_i, pl_pi, pmap_valid_entry, protection_code, va_sign_neg,
+    KERNEL_SLOTS, L2_BASE, L3_BASE, L4_BASE, NDML2_ENTRIES, NKPTP_INITIALIZER,
+    NKPTPMAX_INITIALIZER, NPDPG, NTOPLEVEL_PDES, PDIR_SLOT_PTE, PG_PMAP_WC, PG_PVLIST, PG_W,
+    PMAP_EFI, PMAP_NOCACHE, PMAP_NOCRYPT, PMAP_PA_MASK, PMAP_WC, PTE_BASE, PTP_LEVELS, PTP_SHIFTS,
+    direct_map_gigabytes, direct_map_tables, pl_i, pl_pi, pmap_valid_entry, protection_code,
+    va_sign_neg,
 };
 use super::tables::{
     PG_XO, PMAP_PG_WC, copy_frame, direct_map, direct_unmap, entry, entry_pa, find_pte_from, frame,
@@ -720,7 +722,7 @@ fn pmap_pdp_ctor(pdirpa: Paddr) {
         pdirpa.as_usize() as u64 | PG_V | PG_RW | pg_nx() | pg_crypt(),
         Ordering::Relaxed,
     );
-    for i in (PDIR_SLOT_PTE + 1)..NTOPLEVEL_PDES {
+    for i in KERNEL_SLOTS {
         pdir[i].store(kpdir[i].load(Ordering::Relaxed), Ordering::Relaxed);
     }
 }
@@ -1433,6 +1435,8 @@ fn map_direct_rest(root: Paddr, p: &BootstrapParams) -> Paddr {
         ));
     }
 
+    not_the_screen(&(first..first + tables * PAGE_SIZE), "a page table");
+
     let mut next = first;
     let mut new_table = || {
         let pa = Paddr::new(next);
@@ -1467,6 +1471,8 @@ impl KernelMapper {
     /// 640 KB, inside the direct map.
     pub fn prealloc_lowmem_ptps(&self, first_avail: Paddr) -> Paddr {
         let mut next = first_avail.as_usize();
+        let pages = next..next.saturating_add((PTP_LEVELS + 1) * PAGE_SIZE);
+        not_the_screen(&pages, "another processor's start");
         let mut table = KERNEL_PMAP.md.root_pa();
         for level in (2..=PTP_LEVELS).rev() {
             let newp = Paddr::new(next);

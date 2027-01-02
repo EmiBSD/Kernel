@@ -161,14 +161,19 @@
 //!   in `pm_obj`) are gone: the backend walks the tables through the direct map and the walk
 //!   is the PTPs' index. The recursive slot stays installed (`locore0.S`'s protocol) and its
 //!   addresses (`PTE_BASE`, `L2_BASE`, ...) stay, for the TLB entries they name.
+//! - What the early mapping enters is a function of the screen's address and length
+//!   ([`early_pages`]), and the slots that every address space has are a constant
+//!   ([`KERNEL_SLOTS`]), so that the host tests ask them (N10.6.2).
 //! - `protection_codes[]`, which `pmap_bootstrap` filled once, is [`protection_code`], a
 //!   `const fn` of the protection and the machine's `pg_nx`/`pg_xo`; `pl_pi` (the index inside
 //!   one table, the C's `pl1_pi`..`pl4_pi` by level) comes from the C file.
 
+use core::ops::Range;
+
 use super::super::include::pte::{
     L1_FRAME, L1_MASK, L1_SHIFT, L2_FRAME, L2_MASK, L2_SHIFT, L3_FRAME, L3_MASK, L3_SHIFT,
-    L4_FRAME, L4_MASK, L4_SHIFT, NBPD_L1, NBPD_L2, NBPD_L3, NBPD_L4, PG_AVAIL1, PG_AVAIL2, PG_RO,
-    PG_RW, PG_V, PdEntry,
+    L4_FRAME, L4_MASK, L4_SHIFT, NBPD_L1, NBPD_L2, NBPD_L3, NBPD_L4, PAGE_MASK_L2, PG_AVAIL1,
+    PG_AVAIL2, PG_RO, PG_RW, PG_V, PdEntry,
 };
 use super::super::include::vmparam::{VM_MAX_KERNEL_ADDRESS, VM_MIN_KERNEL_ADDRESS};
 use crate::vm::pmap::{PG_PMAP2, PMAP_MD0, PMAP_MD1, VmProt};
@@ -209,6 +214,11 @@ pub const DIRECT_MAP_SIZE: usize = DIRECT_MAP_PML4_SLOTS * NBPD_L4;
 pub const L4_SLOT_DIRECT: usize = L4_SLOT_KERNBASE - DIRECT_MAP_RESERVED_PML4_SLOTS;
 /// `L4_SLOT_EARLY`: the PML4 slot of the early mapping.
 pub const L4_SLOT_EARLY: usize = L4_SLOT_DIRECT - 1;
+
+/// The PML4 slots that are the same in every address space: the kernel's half, which each new pmap
+/// copies from the kernel's (`pmap_pdp_ctor`). The early mapping's slot is one of them: the
+/// firmware's screen is mapped there for good, and whoever's system call prints, prints on it.
+pub const KERNEL_SLOTS: Range<usize> = PDIR_SLOT_PTE + 1..NTOPLEVEL_PDES;
 
 /// `PDIR_SLOT_KERN`.
 pub const PDIR_SLOT_KERN: usize = L4_SLOT_KERN;
@@ -419,6 +429,54 @@ pub const fn protection_code(prot: VmProt, pg_nx: u64, pg_xo: u64) -> u64 {
     }
 }
 
+/// The level-2 tables of the early mapping, each a gigabyte of 2 MB pages (`early_pte_pages` has
+/// two).
+pub const EARLY_L2_TABLES: usize = 2;
+
+/// What the early mapping enters for a range of physical memory ([`early_pages`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EarlyPages {
+    /// The first 2 MB page's physical address.
+    pub first: usize,
+    /// How many 2 MB pages, one at least.
+    pub pages: usize,
+    /// Where the range starts in the first page.
+    pub off: usize,
+}
+
+/// The 2 MB pages that hold `[pa, pa + len)`, each within what an entry can name (`limit`): `None`
+/// for an empty range, one that wraps or goes past `limit`, and one that its
+/// [`EARLY_L2_TABLES`] have no room for.
+///
+/// The first and the last page may hold more than the range: what is beside a screen in its 2 MB
+/// (the rest of its PCI BAR, as a rule). It is mapped too, as the C maps 2 GB from the first page
+/// on, and nothing reaches it, since the mapping's value ends where the range does.
+pub const fn early_pages(pa: usize, len: usize, limit: usize) -> Option<EarlyPages> {
+    let off = pa & PAGE_MASK_L2;
+    let first = pa - off;
+    if len == 0 {
+        return None;
+    }
+    let Some(span) = off.checked_add(len) else {
+        return None;
+    };
+    let pages = span.div_ceil(NBPD_L2);
+    if pages > EARLY_L2_TABLES * NPDPG {
+        return None;
+    }
+    match first.checked_add(pages * NBPD_L2) {
+        Some(end) if end <= limit => Some(EarlyPages { first, pages, off }),
+        _ => None,
+    }
+}
+
+/// Whether `a` and `b` have an address in common; an empty range has none.
+pub const fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
+    let start = if a.start > b.start { a.start } else { b.start };
+    let end = if a.end < b.end { a.end } else { b.end };
+    start < end
+}
+
 /// How many gigabytes the direct map has for memory that ends at `end` (`pmap_bootstrap`'s
 /// `ndmpdp`, over all its slots): whole ones, never fewer than `start.S` maps nor more than
 /// [`DIRECT_MAP_SIZE`].
@@ -442,6 +500,9 @@ pub const fn direct_map_tables(gigs: usize) -> usize {
 // The managed kernel window is one PML4 slot, `L4_SLOT_KERN`: `NKL4_MAX_ENTRIES` is 1.
 const _: () = assert!(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS == NBPD_L4);
 const _: () = assert!(pl_i(VM_MIN_KERNEL_ADDRESS, PTP_LEVELS) == L4_SLOT_KERN);
+// The early mapping's slot is the kernel's in every address space, and nobody else's.
+const _: () = assert!(KERNEL_SLOTS.start <= L4_SLOT_EARLY && L4_SLOT_EARLY < KERNEL_SLOTS.end);
+const _: () = assert!(L4_SLOT_KERN + NKL4_MAX_ENTRIES <= L4_SLOT_EARLY);
 /* </CODE> */
 
 /* <TESTS> */
@@ -482,6 +543,94 @@ mod tests {
         assert_eq!(pl_pi(va, 1), pl1_pi(va));
         assert_eq!(pl_pi(va, 2), pl2_pi(va));
         assert_eq!(pl_pi(va, 4), pl4_pi(va));
+    }
+
+    const MB2: usize = NBPD_L2;
+    const LIMIT: usize = 1 << 52;
+
+    #[test]
+    fn a_screen_s_pages_are_the_2_mb_ones_that_hold_it() {
+        let row = |pa, len| {
+            early_pages(pa, len, LIMIT).map(|p| {
+                // Every byte of the range is in the pages, at `off` from their start.
+                assert_eq!(p.first + p.off, pa);
+                assert!(p.first % MB2 == 0 && p.off < MB2);
+                assert!(p.off + len <= p.pages * MB2);
+                // And no page is without one.
+                assert!(p.off + len > (p.pages - 1) * MB2);
+                (p.first, p.pages, p.off)
+            })
+        };
+        // QEMU's standard VGA under OVMF: 1280x800 at 32 bits, 4,096,000 bytes, so that the second
+        // page is not full.
+        assert_eq!(row(0x8000_0000, 4_096_000), Some((0x8000_0000, 2, 0)));
+        // Above 4 GB, as a 64-bit BAR may be.
+        let high = 0x60_0000_0000;
+        assert_eq!(row(high, 3840 * 2160 * 4), Some((high, 16, 0)));
+        // Across a 1 GB line: the pages go on, whatever gigabyte each is in.
+        let line = 0x40_4000_0000;
+        assert_eq!(
+            row(line - MB2, 3 * MB2),
+            Some((line - MB2, 3, 0)),
+            "over the line"
+        );
+        // Not at a 2 MB line, and a length that is no multiple of it.
+        assert_eq!(row(0xe010_0000, MB2), Some((0xe000_0000, 2, 0x10_0000)));
+        assert_eq!(row(0xe010_0000, 1), Some((0xe000_0000, 1, 0x10_0000)));
+        assert_eq!(row(0xe01f_ffff, 2), Some((0xe000_0000, 2, 0x1f_ffff)));
+    }
+
+    #[test]
+    fn a_screen_that_does_not_fit_is_refused() {
+        let all = EARLY_L2_TABLES * NBPD_L3;
+        assert_eq!(
+            early_pages(0, all, LIMIT).map(|p| p.pages),
+            Some(EARLY_L2_TABLES * NPDPG)
+        );
+        for (pa, len) in [
+            (0xe000_0000, 0),
+            (0, all + 1),
+            (1, all),
+            (usize::MAX - 1, 2),
+            (MB2, usize::MAX),
+            (LIMIT, 1),
+            (LIMIT - MB2, MB2 + 1),
+        ] {
+            assert_eq!(early_pages(pa, len, LIMIT), None, "{pa:#x} {len:#x}");
+        }
+        assert!(early_pages(LIMIT - MB2, MB2, LIMIT).is_some());
+    }
+
+    #[test]
+    fn every_address_space_has_the_kernel_s_slots() {
+        for slot in [
+            L4_SLOT_KERN,
+            L4_SLOT_EARLY,
+            L4_SLOT_DIRECT,
+            L4_SLOT_DIRECT + DIRECT_MAP_RESERVED_PML4_SLOTS - 1,
+            L4_SLOT_KERNBASE,
+        ] {
+            assert!(KERNEL_SLOTS.contains(&slot), "{slot}");
+        }
+        // Each pmap's own are the recursive one and what is below it.
+        assert!(!KERNEL_SLOTS.contains(&L4_SLOT_PTE) && !KERNEL_SLOTS.contains(&0));
+    }
+
+    #[test]
+    fn ranges_overlap_by_a_byte_or_not_at_all() {
+        for (a, b, want) in [
+            (0..4, 4..8, false),
+            (0..5, 4..8, true),
+            (5..6, 4..8, true),
+            (4..8, 5..6, true),
+            (7..9, 4..8, true),
+            (8..9, 4..8, false),
+            (5..5, 4..8, false),
+            (4..8, 0..0, false),
+        ] {
+            assert_eq!(overlap(&a, &b), want, "{a:?} {b:?}");
+            assert_eq!(overlap(&b, &a), want, "{b:?} {a:?}");
+        }
     }
 
     #[test]

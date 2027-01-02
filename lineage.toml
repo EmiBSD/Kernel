@@ -469,6 +469,13 @@ native = ["sys/hal/vm/pmap.rs::Pmap::wired_count"]
 kind = "moved"
 
 [[module]]
+rust = "sys/hal/arch/amd64/pmap/early.rs"
+crate = "hal"
+lz = ["sys/arch/amd64/amd64/pmap.rs"]
+status = "redesigned"
+notes = "N10.6.2: the firmware's screen mapped before the bootstrap (pmap_set_pml4_early, which LZ has not), in a slot of the top-level table that every address space has, over three static tables; the mapping stays, as a value (Mmio), and no frame of it becomes memory or a page table afterwards (not_the_screen)"
+
+[[module]]
 rust = "sys/hal/arch/amd64/pmap/tables.rs"
 crate = "hal"
 lz = ["sys/arch/amd64/amd64/pmap.rs"]

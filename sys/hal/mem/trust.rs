@@ -182,6 +182,10 @@
 //! whose bytes Rust objects occupy. The `// SAFETY:` of `Mmio`'s load and store rests on both: the
 //! accesses touch memory outside every Rust allocation, and do not trap. The boundary narrows
 //! when the boot memory map is a type (N9).
+//! amd64's screen (`map_early`, N10.6.2) is mapped before the bootstrap, when no page system can be
+//! asked: that its range is a screen is the loader's word. `hal` refuses the kernel's own block then,
+//! and afterwards stops the machine before a frame of the screen becomes free memory or a page table
+//! (`not_the_screen`), so the word that is left is that no device but the screen answers there.
 //! A range of I/O ports (`hal::dev::pio::PortIo`, N10.3.2) is the same boundary. A port is not
 //! memory, so an access itself reaches nothing that a Rust object occupies, but a device can: ports
 //! 0xcf8 and 0xcfc write the configuration space of every PCI function, where a transfer into

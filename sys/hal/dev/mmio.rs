@@ -91,6 +91,10 @@
 //! check it. Only [`KernelMapper::unmap_device`] consumes it (`pmap_kremove`), so no access
 //! outlives the mapping; a dropped `Mmio` leaves its mapping, as a softc that never detaches.
 //!
+//! One mapping more is not the token's: the firmware's screen on amd64, whose console prints before
+//! `pmap_bootstrap` (`arch/amd64/pmap/early.rs`, which checks the kernel's own block and has every
+//! page that is given out later checked against the screen). It is never removed.
+//!
 //! A register layout is a marker type ([`RegBlock`], its `SIZE`), and a register a `const`
 //! of [`Reg<R, T>`]: [`Reg::new`] asserts the offset is aligned for `T` and the register lies
 //! inside the block, which a `const` item evaluates at compile time, so a fixed-offset access
@@ -136,6 +140,8 @@ use core::ptr;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 use core::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+use crate::arch::current::pmap::early::EarlyMapping;
 use crate::arch::current::vmparam::VM_MIN_KERNEL_ADDRESS;
 use crate::assert::hal_panic;
 use crate::vm::pmap::{self, KernelMapper, PA_LIMIT, PMAP_NOMMU};
@@ -479,6 +485,9 @@ impl<R: RegBlock> Mmio<R> {
     fn load<T: MmioWord>(&self, off: usize) -> T {
         let p = ptr::with_exposed_provenance::<T>(self.base + off);
         // SAFETY: the invariant: `[base, base + len)` lies in a mapping `map_device` entered
+        // (or, for amd64's screen alone, `map_early`, whose checks are the same by other means:
+        // the kernel's block when it maps, and `not_the_screen` for every frame that becomes the
+        // page system's or a page table afterwards; nothing removes it)
         // onto frames none of which is a managed page (or, before the page system, a loaded
         // segment's frame) or the kernel image (each frame below `PA_LIMIT`, so that the one
         // checked is, bit for bit, the one the entry holds), read and write, which stays while this
@@ -509,6 +518,22 @@ impl<R: RegBlock> Mmio<R> {
         // each mapping from one thread (`Mmio` is `Sync`: a test that shared one across threads
         // would race).
         unsafe { p.write_volatile(v) }
+    }
+}
+
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+impl Mmio<Untyped> {
+    /// The firmware's screen, mapped before the bootstrap. `m` is the proof that it is mapped: only
+    /// `map_early` makes one, once.
+    pub(crate) fn early(m: &EarlyMapping) -> Self {
+        let (va, off, len, size) = m.parts();
+        Self {
+            base: va.as_usize() + off,
+            len,
+            va,
+            size,
+            _layout: PhantomData,
+        }
     }
 }
 
@@ -608,7 +633,8 @@ impl KernelMapper {
 
     /// `bus_space_unmap`'s `pmap_kremove`: the mapping `m` stands for removed, and its first
     /// page and length (whole pages) handed back for the caller to give the space back
-    /// (`km_free`, or nothing for the device window).
+    /// (`km_free`, or nothing for the device window). amd64's early screen is not the token's to
+    /// remove, and its owner, a frame buffer, never gives it back.
     #[allow(
         clippy::needless_pass_by_value,
         reason = "the mapping is taken by value so that no register access through it can follow its removal"
