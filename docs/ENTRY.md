@@ -522,6 +522,7 @@ Coverage of what moves:
 | SIGILL (`udf`), SIGTRAP (`brk`), SIGBUS for a misaligned `sp`, an FP instruction | `diff-openbsd` syscalls/entry#2 (E0) | covered |
 | The sixteen identification register reads, two refused ones, the carry kept | `diff-openbsd` syscalls/entry#3 (E0), on `neoverse-n2,sve=off` | covered |
 | The registers a program gets back after a trap | the register round trip, syscalls/entry#4 | built (`15fc387b`), the first step of the rework |
+| amd64: every register of a program after each end of a system call, by `sysretq` and by `iretq`, each trap a handler survives, the clock, a switch, another processor, signals, `fork` and its kin, `execve` | `smoke-regs` (N10.5.5), the same step syscalls/entry#4 on amd64, `tools/difftest/regs_amd64.c` | built |
 | The pointer authentication keys per process and a failed authentication | `diff-openbsd` syscalls/entry#5 on `neoverse-n2,sve=off`, `smoke-pauth` | covered |
 | Single step, BTI, SError from userland; the two firmware Spectre-BHB tables | none | gap, kept and named |
 
@@ -554,6 +555,25 @@ Three things hold for every case, on OpenBSD as here:
 It ran first, on `main`, before the rework's branch existed. A difference it found on `main`
 would have been a bug that existed then (E1's way out was in it) and fixed first, in its own
 commit; it found none: equal to OpenBSD on both CPU models.
+
+### amd64's (N10.5.5)
+
+amd64's `difftest syscalls regs` is a file of its own, `tools/difftest/regs_amd64.c`, whose head
+says what each event may change and where the C does it. Two things are amd64's alone:
+
+- A thread leaves the kernel by `sysretq` or by `iretq`. `sysretq` takes the program's address in
+  `%rcx` and its flags in `%r11`, so only `iretq` can give a program those two. Each case says which
+  one it came back by: after a system call that changes the carry, `%r11` is the flags as they are
+  now (`sysretq`) or as they were at the call (`iretq`); after a trap, `%rcx` and `%r11` whole are
+  `iretq`. A last line says that both were seen after a system call, or `NEVER`.
+- What a register holds when it is wrong is printed, since it may be the kernel's. A handler's first
+  registers, a child's, and a new program's are compared too: with zero, or with what the program
+  had.
+
+`difftest regs-load`, in `smoke-regs` alone, makes all of it in more processes than processors with a
+timer's signals on top, and fails when no switch was forced or no thread changed its processor.
+Not in it: ptrace(2), which LZ has not ported, and the upper halves of `%ymm` while the kernel
+leaves AVX off (the program says `ymm: off`; N10.7.2).
 
 ## 9. The seven gaps the user asked to close
 

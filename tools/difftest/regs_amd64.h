@@ -54,8 +54,7 @@
 
 /* rg_kind: who may come back from the event besides its caller */
 #define RG_ONE		0
-#define RG_VFORK	1	/* a child on this memory and this stack */
-#define RG_TFORK	2	/* a thread on a stack of its own */
+#define RG_TFORK	1	/* a thread on a stack of its own */
 
 /* the bytes under %rsp that are the program's alone */
 #define RG_REDZONE	128

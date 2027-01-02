@@ -54,9 +54,10 @@
  *   the program had. sigreturn(2) puts all of it back, by iretq.
  * - a switch: the data selectors are the kernel's choice again, whatever
  *   the program had in them (cpu_switchto(), amd64/locore.S).
- * - fork(2) and its kin: the child has the maker's registers but %rax and
+ * - fork(2), vfork(2) and __tfork(2): the child has the maker's registers but %rax and
  *   the carry, both 0 (child_return()), and for __tfork(2) the stack and
- *   the %fs base that it was given (cpu_fork(), amd64/vm_machdep.c).
+ *   the %fs base that it was given (cpu_fork(), amd64/vm_machdep.c). Only
+ *   __tfork(2)'s has its maker's memory (sys_vfork(), kern/kern_fork.c).
  * - execve(2): every register 0 but the address, the stack and the flags,
  *   which are those of a program with none set (setregs()).
  *
@@ -636,16 +637,16 @@ rg_on_signal(struct rg_set *h, const struct rg_fp *fx)
 			    si->si_code, si->si_trapno,
 			    (unsigned long long)sc->sc_rip);
 		if (sig != hsig)
-			wrong("a signal", "its number", hsig, sig);
+			differ("its number", hsig, sig);
 		if (hcode != -1 && si->si_code != hcode)
-			wrong("a signal", "its code", hcode, si->si_code);
+			differ("its code", hcode, si->si_code);
 		if (htrap != -1 && si->si_trapno != htrap)
-			wrong("a signal", "its trap", htrap, si->si_trapno);
+			differ("its trap", htrap, si->si_trapno);
 		if (haddr != 0 && (uint64_t)si->si_addr != haddr)
-			wrong("a signal", "its address", haddr,
-			    (uint64_t)si->si_addr);
+			differ("its address", haddr, (uint64_t)si->si_addr);
 		if (hrip != 0 && (uint64_t)sc->sc_rip != hrip)
-			wrong("a signal's frame", "rip", hrip, sc->sc_rip);
+			differ("its rip", hrip, sc->sc_rip);
+		settled("a signal");
 		if (onalt != hstack)
 			fail("the handler is on the wrong stack");
 		if (sig == SIGUSR1)	/* on the way out of kill(2) */
@@ -1083,29 +1084,39 @@ c_replaced(int k)
 	compare();
 }
 
+/* fork(2) or vfork(2): the child has a memory of its own after both. */
 static void
-c_fork(int k)
+forks(int k, int number)
 {
 	pid_t pid;
 
 	begin(k);
-	call(SYS_fork);
+	call(number);
 	if ((rg_out.rflags & PSL_C) != 0)
-		fail("fork: errno %llu", (unsigned long long)rg_out.r[RAX]);
-	if (rg_out.r[RAX] == 0) {
-		called(&want, &rg_out, 0, 0, SYSRETQ);
-		compare();
-		_exit(0);
-	}
+		fail("no child: errno %llu", (unsigned long long)rg_out.r[RAX]);
 	pid = rg_out.r[RAX];
 	called(&want, &rg_out, pid, 0, SYSRETQ);
 	compare();
+	if (pid == 0)
+		_exit(0);
 	if (pid <= 1)
-		fail("fork: a child %d", pid);
+		fail("a child %d", pid);
 	reap(pid);
 }
 
-/* What the second one to come back found. */
+static void
+c_fork(int k)
+{
+	forks(k, SYS_fork);
+}
+
+static void
+c_vfork(int k)
+{
+	forks(k, SYS_vfork);
+}
+
+/* What the thread found, which shares its maker's memory. */
 static void
 compare_child(uint64_t rsp, uint64_t fs0)
 {
@@ -1116,25 +1127,6 @@ compare_child(uint64_t rsp, uint64_t fs0)
 	w.fs0 = fs0;
 	same_set("the child", &w, &rg_out2);
 	same_fp("the child", &rg_fxin, &rg_fxout2, 1);
-}
-
-static void
-c_vfork(int k)
-{
-	pid_t pid;
-
-	begin(k);
-	rg_kind = RG_VFORK;
-	memset(&rg_out2, 0, sizeof(rg_out2));
-	memset(&rg_fxout2, 0, sizeof(rg_fxout2));
-	call(SYS_vfork);
-	if ((rg_out.rflags & PSL_C) != 0)
-		fail("vfork: errno %llu", (unsigned long long)rg_out.r[RAX]);
-	pid = rg_out.r[RAX];
-	called(&want, &rg_out, pid, 0, SYSRETQ);
-	compare();
-	compare_child(rg_in.rsp, rg_in.fs0);
-	reap(pid);
 }
 
 static void
@@ -1249,8 +1241,15 @@ static const struct trap {
 	    MAYBE | ALIGNED, 1, &data },
 	{ "a read of no address", rg_load, SIGSEGV, SEGV_MAPERR, T_PROTFLT,
 	    0, 0x800000000000ULL },
-	{ "a push to no address", rg_push, SIGSEGV, SEGV_MAPERR, T_NONE,
-	    ONALT },
+	{ "a push to no address", rg_push, SIGSEGV, SEGV_MAPERR, T_STKFLT,
+	    ONALT, 0x800000000008ULL },
+	/* a page fault with no stack there: sent before it is looked at */
+	{ "a push over the last address", rg_push, SIGSEGV, SEGV_ACCERR, 0,
+	    ONALT, 0x800000000000ULL },
+	{ "a push to a closed page", rg_push, SIGSEGV, SEGV_ACCERR, T_PAGEFLT,
+	    ONALT, 8, &closed },
+	{ "a push to data", rg_push, SIGSEGV, SEGV_ACCERR, 0, ONALT, 8,
+	    &data },
 	{ "a read of page 0", rg_load, SIGSEGV, SEGV_MAPERR, T_PAGEFLT, 0, 8 },
 	{ "a read of the kernel", rg_load, SIGSEGV, SEGV_MAPERR, T_PAGEFLT,
 	    0, 0xffffffff81000000ULL },
@@ -1292,7 +1291,7 @@ c_trap(int k)
 	if (at != 0) {
 		rg_in.r[RBX] = at;
 		if (t->trap == T_PAGEFLT)
-			haddr = at;
+			haddr = t->flags & ONALT ? at - 8 : at;
 	}
 	if (t->flags & ZERO)
 		rg_in.r[RCX] = rg_in.r[RDX] = 0;
@@ -1305,7 +1304,7 @@ c_trap(int k)
 		memset(&rg_fxin.fx.fx_xmm[1], 0, sizeof(rg_fxin.fx.fx_xmm[1]));
 	}
 	if (t->flags & ONALT)
-		rg_in.rsp = 0x800000000000ULL;
+		rg_in.rsp = at;
 	if (t->flags & ALIGNED)
 		rg_in.rflags |= PSL_AC;
 	if (t->flags & JUMPS)
@@ -1356,7 +1355,7 @@ ncpu(void)
 }
 
 static void
-noise_begins(int n)
+noise_begins(int n, int sleeps)
 {
 	int k;
 
@@ -1367,7 +1366,10 @@ noise_begins(int n)
 			me = getpid();
 			seed ^= me;
 			for (k = 0;; k++)
-				c_spins(k);
+				if (sleeps && any() % 3 == 0)
+					c_sleeps(k);
+				else
+					c_spins(k);
 		}
 	}
 }
@@ -1422,7 +1424,7 @@ c_forced(int k)
 	long before = forced();
 	int i;
 
-	noise_begins(ncpu() + 1);
+	noise_begins(ncpu() + 1, 0);
 	for (i = k; forced() - before < 10; i++) {
 		if (now() - t > PATIENCE * 1000000LL)
 			fail("%ld forced switches in %d s, not 10",
@@ -1433,14 +1435,18 @@ c_forced(int k)
 	noise_ends();
 }
 
-/* Loops, and a sleep now and then, until some ended on another processor. */
+/*
+ * Loops, and a sleep now and then, until some ended on another processor.
+ * The others sleep too: a processor with nothing to do takes a thread that
+ * waits for another one.
+ */
 static void
 c_moves(int k)
 {
 	int64_t t = now();
 	int i, from, to, moves = 0;
 
-	noise_begins(2 * ncpu() + 1);
+	noise_begins(ncpu() + 1, 1);
 	from = cpu();
 	for (i = k; moves < 4; i++) {
 		if (now() - t > PATIENCE * 1000000LL)
@@ -1713,7 +1719,7 @@ regs_load(int seconds)
 {
 	pid_t pid[NOISE];
 	int64_t end;
-	int i, j, k, n, turn, bad = 0;
+	int i, j, k, n, r, before, on, bad = 0;
 
 	if (prepare() == -1)
 		return;
@@ -1731,16 +1737,17 @@ regs_load(int seconds)
 		catch(SIGALRM, 1, SA_RESTART);
 		timer(TICK + 1000 * i);
 		end = now() + seconds * 1000000LL;
-		for (k = turn = 0; now() < end; turn++) {
-			int before = cpu();
-
-			for (j = 0; j < NCASES; j++)
-				for (int r = 0; r < cases[j].load; r++)
+		before = cpu();
+		for (k = 0; now() < end;) {
+			for (j = 0; j < NCASES; j++) {
+				for (r = 0; r < cases[j].load; r++)
 					cases[j].round(k++);
+				if ((on = cpu()) != before)
+					COUNT(moved);
+				before = on;
+			}
 			for (trapno = 0; trapno < NTRAPS; trapno++)
 				c_trap(k++);
-			if (cpu() != before)
-				COUNT(moved);
 		}
 		timer(0);
 		__atomic_fetch_add(&sh->forced, forced(), __ATOMIC_RELAXED);
@@ -1748,7 +1755,10 @@ regs_load(int seconds)
 		_exit(0);
 	}
 	for (i = 0; i < n; i++)
-		bad |= ended("load", pid[i]);
+		if (!bad)	/* the first to say why says it for all */
+			bad = ended("load", pid[i]);
+		else
+			waitpid(pid[i], NULL, 0);
 	printf("load: %d processes, %llu rounds, %llu ticks, %llu in a loop\n",
 	    n, (unsigned long long)sh->rounds, (unsigned long long)sh->ticks,
 	    (unsigned long long)sh->caught);

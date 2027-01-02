@@ -158,12 +158,7 @@ LABEL(rg_back)
 	leaq	rg_out2(%rip), %rdi
 	leaq	rg_fxout2(%rip), %rbx
 	call	rg_store
-	cmpl	$RG_VFORK, rg_kind(%rip)
-	jne	3f
-	xorl	%edi, %edi
-	movl	$SYS_exit, %eax
-	jmp	rg_sysc
-3:	leaq	rg_running(%rip), %rdi	/* the kernel zeroes it at the end */
+	leaq	rg_running(%rip), %rdi	/* the kernel zeroes it at the end */
 	movl	$SYS___threxit, %eax
 	jmp	rg_sysc
 	.size	rg_back, . - rg_back
@@ -200,7 +195,6 @@ rg_sysc_insn:
 rg_sysc_ret:
 	jmp	rg_back
 	.size	rg_sysc, . - rg_sysc
-	PIN(SYS_exit)
 	PIN(SYS_fork)
 	PIN(SYS_read)
 	PIN(SYS_close)

@@ -188,7 +188,7 @@ are LandingZone's; this history holds them up to `f5985f1d055a`.
 ## What works today
 
 Everything the port had at `lz-origin`; every smoke here is also LZ's, and a redesign may not
-change what they see. Seven are this repository's own: `smoke-pauth`, `smoke-vlan`, `smoke-fbcons`,
+change what they see. Eight are this repository's own: `smoke-pauth`, `smoke-regs`, `smoke-vlan`, `smoke-fbcons`,
 `smoke-pfx`, `smoke-pfstress`, `smoke-abi` (N2; the ABI linked into the
 kernel image since the N5 close, decision 47) checks the line its registration prints
 (`abi: 331 syscalls, 206 native`, as `smoke-efiboot` checks under boot(8)) and runs a pipeline

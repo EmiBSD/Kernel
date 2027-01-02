@@ -795,7 +795,7 @@ regs_cases_amd64 := "--expect 'a call that succeeds: ok, back by sysretq' --expe
     "--expect 'forced switches: ok, back by iretq' --expect 'another processor: ok, back by sysretq and iretq' " + \
     "--expect 'trap: int3: ok, the handler by iretq, back by iretq' --expect 'trap: a step: ok' " + \
     "--expect 'trap: a division by zero: ok' --expect 'trap: an x87 exception: ok' --expect 'trap: hlt: ok' " + \
-    "--expect 'trap: a read of no address: ok' --expect 'trap: a push to no address: ok' " + \
+    "--expect 'trap: a read of no address: ok' --expect 'trap: a push to no address: ok' --expect 'trap: a push to data: ok' " + \
     "--expect 'trap: a write of a read-only page: ok' --expect 'trap: a jump to data: ok' " + \
     "--expect 'trap: a jump to the kernel: ok' --expect 'execve: ok, back by iretq' " + \
     "--expect 'ways out of a system call: sysretq seen, iretq seen' --expect 'load: whole' "
