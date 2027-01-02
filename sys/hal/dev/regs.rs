@@ -103,6 +103,37 @@ impl<R: RegBlock> BusRegs<R> {
         }
     }
 
+    /// `bus_space_read_multi_N(t, h, o, dst, dst.len())` of the register `r` (a FIFO): read once per
+    /// element of `dst`. In memory that is a loop of single accesses; behind a port, what
+    /// `PortIo::read_multi` does on the machine.
+    #[inline]
+    pub fn read_multi<T: PortWord>(&self, r: Reg<R, T>, dst: &mut [T]) {
+        match self {
+            Self::Mem(m) => {
+                for d in dst {
+                    *d = m.read(r);
+                }
+            }
+            #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+            Self::Port(p) => p.read_multi(r, dst),
+        }
+    }
+
+    /// `bus_space_write_multi_N(t, h, o, src, src.len())`: every element of `src` written to the
+    /// register `r`, in order, as [`BusRegs::read_multi`] reads.
+    #[inline]
+    pub fn write_multi<T: PortWord>(&self, r: Reg<R, T>, src: &[T]) {
+        match self {
+            Self::Mem(m) => {
+                for &v in src {
+                    m.write(r, v);
+                }
+            }
+            #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+            Self::Port(p) => p.write_multi(r, src),
+        }
+    }
+
     /// The registers' length in bytes: `pci_mapreg_map`'s `*sizep`.
     pub fn len(&self) -> usize {
         match self {
@@ -183,6 +214,22 @@ mod tests {
             assert_eq!(regs.read(R32), 0xcafe_beef);
         }
         assert_eq!((peek(0xc043), peek(0xc05f)), (0x5a, 0xca));
+    }
+
+    #[test]
+    fn a_fifo_is_one_register_whatever_the_space() {
+        for regs in [mem(), ports()] {
+            regs.write(R32, 0x1122_3344);
+            regs.write_at::<u16>(0x08, 0);
+            regs.write_multi(R16, &[1, 2, 0xa55a]);
+            assert_eq!(regs.read(R16), 0xa55a, "the last word, in one place");
+            let mut dst = [0u16; 3];
+            regs.read_multi(R16, &mut dst);
+            assert_eq!(dst, [0xa55a; 3]);
+            regs.write_multi::<u16>(R16, &[]);
+            assert_eq!((regs.read(R16), regs.read(R32)), (0xa55a, 0x1122_3344));
+            assert_eq!(regs.read_at::<u16>(0x08), 0, "the next register");
+        }
     }
 
     #[test]
