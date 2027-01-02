@@ -572,7 +572,7 @@ mod tests {
     use std::cell::RefCell;
     use std::format;
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::vec::Vec;
 
@@ -584,22 +584,30 @@ mod tests {
     use super::*;
     use crate::dev::autoconf::tests::{add_row, row_loc, setup_root};
     use crate::dev::autoconf::{TREE, config_rootfound};
+    use crate::dev::conf::CharDevice;
     use crate::dev::device::{FSTATE_NOTFOUND, FSTATE_STAR};
     use crate::dev::ic::com::Uart;
     use crate::dev::ic::com::testuart::{Model, OnPorts};
     use crate::dev::ic::com_tty::{COM_UNITS, comopen};
     use crate::dev::ic::comreg::COM_NPORTS;
-    use crate::dev::ic::lpt::LPT_UNITS;
+    use crate::dev::ic::lpt::{LPT_NOINTR, LPT_UNITS, LptDev};
+    use crate::dev::ic::lptreg::{
+        LPC_NINIT, LPC_SELECT, LPS_NACK, LPS_NBSY, LPS_NERR, LPS_SELECT, lpt_control, lpt_data,
+        lpt_status,
+    };
     use crate::dev::intr::BarrierWait;
     use crate::dev::machine::intr::{IcCookie, IcDesc, InterruptController, test_register};
     use crate::dev::pci::pcidevs::*;
-    use crate::dev::pci::pcireg::pci_id_code;
-    use crate::dev::pci::pcivar::{FakeChipset, PciChipset, fake_bus};
+    use crate::dev::pci::pcireg::{PCI_MAPREG_TYPE_MEM, pci_id_code};
+    use crate::dev::pci::pcivar::{FakeChipset, PciChipset, PciSpace, fake_bus};
     use crate::dev::pio::{map, pio_test_reset};
     use crate::dev::puc::com_puc::ComPuc;
     use crate::dev::puc::lpt_puc::LptPuc;
+    use crate::dev::subregion::tests::unmapped;
     use crate::file::event::tests::{Kg, setup};
+    use crate::file::uio::{Uio, UioMove};
     use crate::testutil::{self, printf_count_here};
+    use sysdefs::file::uio::Iovec;
 
     static COM: Typed<ComPuc<Kg>> = Typed::NEW;
     static LPT: Typed<LptPuc<Kg>> = Typed::NEW;
@@ -895,6 +903,52 @@ mod tests {
             comopen::<Kg>(makedev(8, 4), FNONBLOCK, p),
             Err(Errno::ENXIO)
         );
+    }
+
+    #[test]
+    fn a_port_behind_memory_works_and_goes_with_its_card() {
+        /// What the card decodes.
+        #[repr(C, align(4096))]
+        struct Page([AtomicU8; 4096]);
+        const BUS: u64 = 0xfebd_0000;
+        let mut m = machine();
+        let page: &'static Page = Box::leak(Box::new(Page([const { AtomicU8::new(0) }; 4096])));
+        let at = page.0.as_ptr().expose_provenance() as u64;
+        m.fake.ranges.push((PciSpace::Mem, BUS, at, 4096));
+        let reg = |r: usize| page.0[r].load(Ordering::Relaxed);
+        // The printer is there, and always ready.
+        page.0[lpt_status].store(
+            LPS_SELECT | LPS_NERR | LPS_NBSY | LPS_NACK,
+            Ordering::Relaxed,
+        );
+        let id = [PCI_VENDOR_NETMOS, PCI_PRODUCT_NETMOS_NM9805, 0, 0];
+        let (ic, pa, _held) = m.card(id, &[(0, 4096, PCI_MAPREG_TYPE_MEM, BUS)]);
+        let p = setup(6404);
+        unmapped();
+        let puc = attach(&pa);
+        assert_eq!(printf_count_here("lpt1 at puc0 port 0 irq 1\n"), 1);
+        assert_eq!(ic.names(), [("lpt1", IPL_TTY)]);
+        assert_eq!(reg(lpt_control), LPC_NINIT);
+
+        // /dev/lpa1: the program sends the bytes itself.
+        let lpa1 = makedev(16, 1 | u32::from(LPT_NOINTR));
+        let lpt = LptDev::<Kg>::NEW;
+        assert_eq!(lpt.open(lpa1, 0, 0, p), Ok(()));
+        let mut iov = [Iovec::default()];
+        let mut uio = Uio::<Kg>::kernel_write(&mut iov, b"mem", None);
+        testutil::set_copy_kernel(true);
+        let r = lpt.write(lpa1, &mut uio, 0);
+        testutil::set_copy_kernel(false);
+        assert_eq!((r, uio.resid()), (Ok(()), 0));
+        assert_eq!(reg(lpt_data), b'm', "the last of them");
+        assert_eq!(reg(lpt_control), LPC_SELECT | LPC_NINIT);
+        assert_eq!(lpt.close(lpa1, 0, 0, Some(p)), Ok(()));
+
+        assert_eq!(unmapped(), 0);
+        assert_eq!(config_detach(puc, 0), Ok(()));
+        assert_eq!(unmapped(), 1);
+        assert_eq!(*held(&ic.gone), [0]);
+        assert_eq!(lpt.open(lpa1, 0, 0, p), Err(Errno::ENXIO));
     }
 
     #[test]
