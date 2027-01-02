@@ -55780,7 +55780,7 @@ native = ["channel"]
 kind = "merged"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/efifb.rs::efifb_rasops_init"
-native = ["Efifb::efi", "Efifb::coreboot", "Efifb::cfg"]
+native = ["Efifb::efi", "Efifb::coreboot", "Efifb::cfg", "efifb_rasops_init"]
 kind = "split"
 [[module.fn]]
 lz = "sys/arch/amd64/amd64/efifb.rs::efifb_ioctl"

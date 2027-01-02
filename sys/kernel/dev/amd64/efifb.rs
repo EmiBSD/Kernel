@@ -82,16 +82,17 @@
 //!   over an info and a mapping of its own.
 //! - `efifb_cnremap`'s panic, "can't remap framebuffer", is a line of the attach: the console goes on
 //!   with the mapping that it has, without a `wsdisplay0`.
-//! - A failed `rasops_init` of the attach says so and leaves the device without its `wsdisplay`, where
-//!   the C reads the font that it did not get; a failed one of the console leaves the attach to take
-//!   the console over on a cleared screen.
-//! - An attach that cannot map the screen ends its line (the C's stops in the middle of it).
+//! - A failed `rasops_init` of the attach says so and leaves the device without its `wsdisplay`
+//!   (OPENBSD_BUGS 1951); a failed one of the console leaves the attach to take the console over on a
+//!   cleared screen. A screen without room for one character is a failed one ([`efifb_rasops_init`];
+//!   OPENBSD_BUGS 1952).
+//! - An attach that cannot map the screen says so and ends its line.
 //! - coreboot's tables are looked for once, by [`efifb_find`], when EFI names no frame buffer: the C
 //!   looks when neither EFI nor vga(4) gave a console. Their walk is bounded: [`CB_FORWARDS`] tables,
 //!   [`CB_TABLE_MAX`] bytes of one, and a record shorter than its own header ends it
 //!   (OPENBSD_BUGS 1950).
-//! - [`efifb_is_console`] and [`efifb_is_primary`] are false without a console or a frame buffer,
-//!   whatever BARs are at address 0.
+//! - [`efifb_is_console`] and [`efifb_is_primary`] compare a display's BARs with a frame buffer that
+//!   there is, and are false without one (OPENBSD_BUGS 1953).
 //! - `ws_get_param` and `ws_set_param` are the kernel's hooks (`kernel::dev::wscons::wsdisplay`); a
 //!   hook's error is the ioctl's, as the C's return of it.
 //!
@@ -101,7 +102,7 @@
 //!   kept once whoever said it ([`FIRMWARE`]); whether it is the console ([`IS_CONSOLE`]); and the
 //!   infos, the early console's a static and the attached one's made by the attach.
 //! - LZ's driver (a `#[repr(C)]` softc cast back in each accessop, `StaticCell`s under two
-//!   `unsafe impl Sync`, raw reads of physical memory for coreboot's tables; 30 `unsafe`) is a
+//!   `unsafe impl Sync`, raw reads of physical memory for coreboot's tables; 29 `unsafe`) is a
 //!   [`Driver`](crate::dev::device::Driver) on mainbus over simplefb's shape, and [`cb_find_fb`] reads
 //!   through a function that it is given.
 //! - Who maps the console is the caller's word ([`ConsoleMap`]): `wscons_machdep` has `hal`'s early
@@ -136,9 +137,9 @@ use crate::dev::pci::pcireg::{
 use crate::dev::pci::pcivar::PciArgs;
 use crate::dev::pio::{iomem_alloc, iomem_free};
 use crate::dev::rasops::rasops::{
-    RI_CENTER, RI_CLEAR, RI_VCONS, RI_WRONLY, RasopsCfg, RasopsInfo, rasops_alloc_screen,
-    rasops_free_screen, rasops_getchar, rasops_init, rasops_list_font, rasops_load_font,
-    rasops_scrollback, rasops_show_screen,
+    RI_CENTER, RI_CLEAR, RI_VCONS, RI_WRONLY, RasopsCfg, RasopsInfo, ScreenHandle,
+    rasops_alloc_screen, rasops_free_screen, rasops_getchar, rasops_init, rasops_list_font,
+    rasops_load_font, rasops_scrollback, rasops_show_screen,
 };
 use crate::dev::wscons::wsdisplay::{
     NewScreen, WsDisplay, WsDisplayArgs, WsSwitchCb, WsdisplayCharcell, ioctl_ret, ws_get_param,
@@ -172,7 +173,10 @@ const CB_FORWARDS: usize = 8;
 /// The bytes of one table that are looked at: coreboot's have a few thousand.
 const CB_TABLE_MAX: u64 = 1024 * 1024;
 
-/// What `efifb_early_map` is to the console: the mapping of `len` bytes at `pa`.
+/// What `efifb_early_map` is to the console: the mapping of `len` bytes at `pa`, good until the
+/// machine stops and of the memory type of the attach's. A plain function, since the console runs
+/// before any allocator and there is one such mapping: `hal`'s, which a driver does not name, so the
+/// machine's console hands it over.
 pub type ConsoleMap = fn(Paddr, usize) -> Result<Mmio<Untyped>, Errno>;
 
 /// `struct efifb` but its rasops info: the frame buffer as the firmware describes it.
@@ -414,13 +418,11 @@ pub fn efifb_attach<G: ProcGlue>(dev: &DevRef) {
         kpanic(format_args!("efifb_attach: no memory"));
     };
     let ri: &'static RasopsInfo = MBox::leak(ri);
-    let fbuf = FrameBuf::from_mmio(m);
-    let Ok(Some(active)) = rasops_init(ri, &cfg, fbuf, EFIFB_HEIGHT, EFIFB_WIDTH) else {
+    let Ok((wsd, Some(active))) = efifb_rasops_init(ri, &cfg, FrameBuf::from_mmio(m)) else {
         printf(format_args!("{}: rasops_init failed\n", dev.xname()));
         return;
     };
 
-    let wsd = ri.descr(b"std");
     let Some(sc) = MBox::new(M_DEVBUF, M_WAITOK, Attached { ri, wsd, fb }) else {
         kpanic(format_args!("efifb_attach: no memory"));
     };
@@ -456,6 +458,21 @@ pub fn efifb_attach<G: ProcGlue>(dev: &DevRef) {
         Some(&wsemuldisplaydevprint),
         Some(&wsemuldisplaydevsubmatch),
     );
+}
+
+/// `efifb_rasops_init` but its configuration ([`Efifb::cfg`]): `ri` drawing on `fbuf`, its screen
+/// type, and with `RI_VCONS` its first screen. `EINVAL` when not one character fits.
+fn efifb_rasops_init(
+    ri: &'static RasopsInfo,
+    cfg: &RasopsCfg,
+    fbuf: FrameBuf,
+) -> Result<(WsscreenDescr, Option<&'static ScreenHandle>), Errno> {
+    let active = rasops_init(ri, cfg, fbuf, EFIFB_HEIGHT, EFIFB_WIDTH)?;
+    let wsd = ri.descr(b"std");
+    if wsd.nrows <= 0 || wsd.ncols <= 0 {
+        return Err(Errno::EINVAL);
+    }
+    Ok((wsd, active))
 }
 
 /// The attach's mapping of `fb`: `bus_space_map`'s, which takes its addresses from the extent, or for
@@ -607,11 +624,10 @@ fn efifb_cnattach_common<G: ProcGlue>(fb: &Efifb, map: ConsoleMap) {
         return;
     };
     let ri: &'static RasopsInfo = &EFIFB_RI;
-    let fbuf = FrameBuf::from_mmio(m);
-    if rasops_init(ri, &fb.cfg(RI_CLEAR), fbuf, EFIFB_HEIGHT, EFIFB_WIDTH).is_err() {
+    let Ok((wsd, _)) = efifb_rasops_init(ri, &fb.cfg(RI_CLEAR), FrameBuf::from_mmio(m)) else {
         return;
-    }
-    let _ = EFIFB_STD_DESCR.set(ri.descr(b"std"));
+    };
+    let _ = EFIFB_STD_DESCR.set(wsd);
     if let Some(wsd) = EFIFB_STD_DESCR.get() {
         let defattr = ri.pack_attr(0, 0, 0).unwrap_or(0);
         wsdisplay_cnattach::<G>(wsd, ri, 0, 0, defattr);
@@ -807,7 +823,7 @@ mod tests {
 
     use super::*;
     use crate::dev::pci::pcivar::{FakeChipset, PciChipset, fake_bus};
-    use crate::dev::rasops::rasops::tests::{init, setup};
+    use crate::dev::rasops::rasops::tests::{fb, info, init, setup};
 
     /// boot(8)'s record for QEMU's screen: 1280 by 800, blue in the lowest byte.
     fn qemu() -> BiosEfiinfo {
@@ -1006,6 +1022,35 @@ mod tests {
         let sum = cb_checksum(&long[..24]).to_le_bytes();
         long[8..10].copy_from_slice(&sum);
         assert_eq!(one(long), None);
+    }
+
+    #[test]
+    fn a_screen_without_room_for_a_character_is_refused() {
+        let _g = setup();
+        // (the pixels of a line, the lines), whether rasops can draw a character there.
+        for (fb_width, fb_height, yes) in [
+            (1280, 800, true),
+            (0, 800, false),
+            (1280, 10, false),
+            (1280, 0, false),
+        ] {
+            let e = Efifb::efi(&BiosEfiinfo {
+                fb_width,
+                fb_height,
+                ..qemu()
+            })
+            .expect("a screen");
+            for flags in [RI_CLEAR, RI_VCONS, RI_VCONS | RI_CLEAR] {
+                // Of no lines the attach still has the page that it starts in.
+                let pixels = fb(usize::try_from(e.psize).expect("a size").max(4096));
+                let r = efifb_rasops_init(info(), &e.cfg(flags), pixels);
+                assert_eq!(r.is_ok(), yes, "{fb_width}x{fb_height} {flags:#x}");
+                if let Ok((wsd, active)) = r {
+                    assert!(wsd.nrows > 0 && wsd.ncols > 0);
+                    assert_eq!(active.is_some(), flags & RI_VCONS != 0);
+                }
+            }
+        }
     }
 
     #[test]
