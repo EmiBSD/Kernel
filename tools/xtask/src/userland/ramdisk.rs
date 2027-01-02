@@ -177,6 +177,8 @@ const DEVICES: &[(&str, char, u32, u32, u32, &str)] = &[
     // M16d: lpt(4)'s first port (`MAKEDEV`'s `lpt*`: `M lpt$U c 16 $U 600`; amd64's cdevsw 16,
     // which arm64's leaves unconfigured).
     ("lpt0", 'c', 16, 0, 0o600, "wheel"),
+    // N10.6.4: the same port without its interrupt (`lpa*`: `M lpa$U c 16 $(($U+128)) 600`).
+    ("lpa0", 'c', 16, 128, 0o600, "wheel"),
     // M16d: spkr(4) (`MAKEDEV`'s `speaker`: `M speaker c 27 0 600`; amd64's cdevsw 27).
     ("speaker", 'c', 27, 0, 0o600, "wheel"),
     // M16a: fd(4)'s first drive (`MAKEDEV`'s `fd*` for `fd0`: `n=$((U*128 + typnum*64))`,

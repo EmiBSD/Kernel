@@ -4192,15 +4192,17 @@ smoke-eap: (build-amd64 "--features qemu")
 # lpt0 attaches. After login the shell writes a line to /dev/lpt0: lptopen primes the printer
 # and waits for it to be ready, lptwrite pushes the bytes through lptintr (the interrupt and
 # the quarter-second tick), each strobed onto the port, and `--expect-parallel` finds the line
-# in QEMU's file, as OpenBSD 8.0 writes it on the same machine. Part of `smoke`.
-lpt_session := 'echo lpt-hello-$((40+2)) > /dev/lpt0; echo lpt-rc-$?\n'
+# in QEMU's file, as OpenBSD 8.0 writes it on the same machine. Then another line to /dev/lpa0,
+# the same port without its interrupt (minor 128), whose bytes the processor sends by asking the
+# printer itself (N10.6.4): the file holds both. Part of `smoke`.
+lpt_session := 'echo lpt-hello-$((40+2)) > /dev/lpt0; echo lpt-rc-$?; echo lpa-hello-$((40+2)) > /dev/lpa0; echo lpa-rc-$?\n'
 smoke-lpt: (build-amd64 "--features qemu") efiboot-images-amd64
     @{{no_amd64}}test -f target/userland/amd64/ramdisk.ffs || \
         { echo "smoke-lpt: no ramdisk image; run just userland first"; exit 1; }
     {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
-        --parallel lpt.txt --expect-parallel 'lpt-hello-42' \
+        --parallel lpt.txt --expect-parallel 'lpt-hello-42' --expect-parallel 'lpa-hello-42' \
         {{disk_login}} --send-after '# ' --send '{{lpt_session}}' \
-        --expect 'lpt0 at isa0 port 0x378/4 irq 7' --expect 'lpt-rc-0'
+        --expect 'lpt0 at isa0 port 0x378/4 irq 7' --expect 'lpt-rc-0' --expect 'lpa-rc-0'
 
 # M16d: pcppi(4) and spkr(4), amd64 (the only GENERIC with them). QEMU's PC speaker is heard
 # through the `wav` backend (`--pcspk`, devices.rs: `-machine pcspk-audiodev`). `smoke-bell`: the
