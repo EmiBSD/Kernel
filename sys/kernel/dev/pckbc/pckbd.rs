@@ -1730,8 +1730,19 @@ mod tests {
         assert_eq!(PCKBD_CONSOPS.getc(), (DOWN, 0x23));
         PCKBD_CONSOPS.pollc(false);
 
-        // It is attached even though it does not answer now, and is on.
+        // A controller that says for ever that a self test ended has no keyboard: the console is for
+        // USB's, unless the machine's configuration says that there is one.
         m.kbc().answer = Box::new(|_, _| vec![]);
+        let tag = PCKBD_CONSDATA.get().expect("the console's").tag;
+        let pa = PckbcAttachArgs { tag, slot: Kbd };
+        for byte in [0xaa, 0xfc] {
+            m.kbc().babble = Some((false, byte));
+            assert_eq!(pckbdprobe(&pa, false, false), 0, "{byte:#x}");
+            assert_eq!(pckbdprobe(&pa, false, true), 1, "{byte:#x}");
+        }
+        m.kbc().babble = None;
+
+        // It is attached even though it does not answer now, and is on.
         let (_dev, _t) = m.attach();
         let k = pckbd0().expect("pckbd0");
         assert!(k.isconsole && k.enabled.load(Ordering::Relaxed));
