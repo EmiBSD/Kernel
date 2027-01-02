@@ -3167,16 +3167,16 @@ smoke-sdmmc: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efi
 # (arm64: on `virt`'s PCIe bus, MSI through the GICv2m frame). amd64 also boots the
 # 82540EM (`--nic e1000`: INTx through the I/O APIC, the I/O BAR, 32-bit DMA) and pings
 # through it. QEMU's 82576 (`--nic igb`) is `smoke-igb`'s. Part of `smoke`.
-smoke-em: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-em: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-em: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --nic e1000e {{em_session}} {{em_ping}} \
         --expect "vendor 0x8086 product 0x10d3 rev 0x00: msi, address 52:54:00:12:34:56"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
         --nic e1000e {{em_session}} {{em_ping}} \
         --expect "vendor 0x8086 product 0x10d3 rev 0x00: msi, address 52:54:00:12:34:56"
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --nic e1000 {{em_session}} {{em_ping}} \
         --expect "vendor 0x8086 product 0x100e rev 0x03: apic 0 int "
 
@@ -3190,10 +3190,10 @@ smoke-em: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboo
 # user's standing rule: faithful, "behaves as OpenBSD 8.0"). Probably QEMU's igb model writes back
 # advanced receive descriptors only while em(4) programs legacy ones (SRRCTL's DESCTYPE 0);
 # not checked against QEMU's source. Part of `smoke`.
-smoke-igb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-igb: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-igb: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --nic igb {{igb_session}} \
         --expect "vendor 0x8086 product 0x10c9 rev 0x01: msi, address 52:54:00:12:34:56"
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
@@ -3249,10 +3249,10 @@ dc_session := "--send-after 'login:' --send 'root\\n' --send-after 'Password:' -
 # through ifmedia_ioctl and the PHY's status) and ping(8) gets the gateway's reply. Both
 # archs, with INTx (the 8139C+ has no MSI): the I/O APIC on amd64, the GIC through the PCIe
 # node's interrupt-map on arm64 (`irq`). Part of `smoke`.
-smoke-re: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-re: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-re: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --until-seen \
         --nic rtl8139 {{re_session}} {{em_ping}} \
         --expect "vendor 0x10ec product 0x8139 rev 0x20: RTL8139C+ (0x7480), apic 0 int "
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --image tree --expect-root --until-seen \
@@ -3337,10 +3337,10 @@ fxp_session := "--send-after 'login:' --send 'root\\n' --send-after 'Password:' 
 # ping(8) gets the gateway's reply, which QEMU (one receive queue) delivers on queue 0, and
 # vmstat(8) counts queue 0's vector. Both archs: MSI-X through the local APICs on amd64, through
 # the GICv2m frames (`ampintcmsi`) on arm64. Part of `smoke`.
-smoke-vmx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-arm64
+smoke-vmx: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-images-amd64 efiboot-images-arm64
     @test {{ramdisks}} || \
         { echo "smoke-vmx: no ramdisk image; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --expect-ramdisk --until-seen \
+    {{xtask}} smoke {{reject}} {{smp4}} --arch amd64 --image tree --expect-root --until-seen \
         --nic vmxnet3 {{vmx_session}} {{vmx_queues4}} {{em_ping}}
     {{xtask}} smoke {{reject}} {{smp4}} --arch arm64 --image tree --expect-root --until-seen \
         --nic vmxnet3 {{vmx_session}} {{vmx_queues4}} {{em_ping}}
