@@ -19,13 +19,24 @@
 /* <CODE> */
 //! ATA and SATA support in the kernel: OpenBSD's `sys/dev/ata/`. `atascsi` is the SCSI to ATA
 //! translation layer of the SATA controllers, `atascsi_host` its interface with them
-//! (`atascsi.h`), `pmreg` the SATA port multiplier's registers (N7.7b). Of the IDE controllers,
-//! amd64's and the host tests', here are the SATA registers (`satareg`), N10.6.5's.
+//! (`atascsi.h`), `pmreg` the SATA port multiplier's registers (N7.7b). On an IDE controller, which
+//! amd64 and the host tests have (N10.6.5), a disk is wd(4)'s: `wdvar` is its transfer,
+//! `ata_wdc` what its controller's channel does with one, `atavar` a drive and a command, `ata` the
+//! commands that every drive has, and `satareg` the SATA registers.
 
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+#[allow(clippy::module_inception)] // OpenBSD's sys/dev/ata/ata.c
+pub mod ata;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod ata_wdc;
 pub mod atareg;
 pub mod atascsi;
 pub mod atascsi_host;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod atavar;
 pub mod pmreg;
 #[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
 pub mod satareg;
+#[cfg(any(not(target_os = "none"), target_arch = "x86_64"))]
+pub mod wdvar;
 /* </CODE> */

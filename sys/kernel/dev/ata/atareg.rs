@@ -371,6 +371,8 @@ pub const W_ATA_MAJOR: usize = 80;
 pub const W_CMDSET82: usize = 82;
 /// `atap_cmd_set2` (`cmdset83`): command set supported.
 pub const W_CMDSET83: usize = 83;
+/// `atap_cmd2_en`: the second command set, what of it is enabled.
+pub const W_CMD2_EN: usize = 86;
 /// The low byte is `atap_udmamode_supp`, the Ultra-DMA modes supported; the high one
 /// `atap_udmamode_act`, the active one (`ultradma`).
 pub const W_ULTRADMA: usize = 88;

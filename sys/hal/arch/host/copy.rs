@@ -48,7 +48,8 @@
 //!     faults) and, in those last 216 bytes, which that copy never writes, `uio`'s nine
 //!     iovecs at `USER_LEN - 144` and `pipe`'s word at `USER_LEN - 4`. nvme(4)'s passthrough
 //!     tests (`kernel::dev::ic::nvme`) write their data at `0x3_b000` (up to 16 KiB, to
-//!     `0x3_f000`) and their status at `0x3_b800`, under the memory lock.
+//!     `0x3_f000`) and their status at `0x3_b800`, under the memory lock, and so do the IDE
+//!     channel's (`kernel::dev::ic::wdc`) at `0x3_b000`.
 //! - Foreign memory (a `hal::user::ForeignWindow`'s pages): one run of [`FOREIGN_LEN`] bytes at
 //!   [`FOREIGN_BASE`] ([`foreign_bytes`], [`set_foreign_bytes`]). The doubles' addresses lie
 //!   below 4 GiB ([`DOUBLE_LIMIT`]), where no host memory is (macOS keeps the low 4 GiB of a

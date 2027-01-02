@@ -6190,24 +6190,6 @@ lz = ["sys/dev/acpi/tpm.rs"]
 status = "inherited"
 
 [[module]]
-rust = "sys/frozen/dev/ata/ata.rs"
-lz = ["sys/dev/ata/ata.rs"]
-status = "inherited"
-notes = "M16a: the whole file: ata_get_params (IDENTIFY into a DmaBuf, dma_alloc not ported; the big-endian swaps under target_endian big; the string fixing in ata_params_fixup), ata_set_mode, ata_dmaerr, ata_perror (snprintf into a byte buffer). ata_get_params/ata_set_mode panic when flags hold neither AT_WAIT nor AT_POLL (exec_on_stack), where the C would leave the transfer pointing into a dead frame; every caller passes one. Host tests (string swaps, error texts, DMA error accounting)"
-
-[[module]]
-rust = "sys/frozen/dev/ata/ata_wdc.rs"
-lz = ["sys/dev/ata/ata_wdc.rs"]
-status = "inherited"
-notes = "M16a: the whole file but HIBERNATE (not configured: wd_hibernate_io not compiled): wdcdebug_wd_mask (feature wdcdebug), wdc_ata_bio (&'static ata_bio), wdc_ata_bio_start, _wdc_ata_bio_start (again/do_pio/intr/timeout gotos as labelled blocks and a loop; LBA28, LBA48 and CHS; PIO single/multiple and DMA through the controller hooks, EINVAL falling back to PIO), wdc_ata_bio_intr, wdc_ata_bio_kill_xfer, wdc_ata_bio_done, wdc_ata_ctrl_intr (the RECAL..READY switch with its fallthroughs as a state loop), wdc_ata_err; the label fields read in place (AtaBio::label). Host tests: a task file emulated behind the channel vtbl (one ATA disk): wdcprobe, IDENTIFY, PIO mode selection, a polled READ MULTIPLE after RECAL/SET FEATURES/SET MULTI and a polled WRITE"
-
-[[module]]
-rust = "sys/frozen/dev/ata/atavar.rs"
-lz = ["sys/dev/ata/atavar.rs"]
-status = "inherited"
-notes = "M16a: the whole header: struct ata_drive_datas (AtaDriveDatas: Cells; id an UnsafeCell read in place, written through the unsafe id_mut; chnl_softc kept a void pointer; mixed-case PIO_mode.. kept), DRIVE_*, ACAP_*, NERRS_MAX, NXFER, struct ata_atapi_attach (aa_drv_data a &'static reference), T_ATA/T_ATAPI, ATA_CONFIG_*, struct wdc_command (WdcCommand: Cells, shared with the channel while it runs; data a raw pointer), AT_*, WDC_COMPLETE/QUEUED/TRY_AGAIN, CMD_OK/ERR/AGAIN; the prototypes are wdc.rs's and ata.rs's. Reference-backed test of every define"
-
-[[module]]
 rust = "sys/frozen/dev/ata/wd.rs"
 lz = ["sys/dev/ata/wd.rs"]
 status = "adapted"
@@ -6557,24 +6539,6 @@ rust = "sys/frozen/dev/ic/vgavar.rs"
 lz = ["sys/dev/ic/vgavar.rs"]
 status = "inherited"
 license = "Carnegie Mellon notice"
-
-[[module]]
-rust = "sys/frozen/dev/ic/wdc.rs"
-lz = ["sys/dev/ic/wdc.rs"]
-status = "inherited"
-notes = "M16a: the whole file: wdc_cd, wdc_default_vtbl and the default register functions (an odd byte count's last word through a bounce, where the C touches the byte past the buffer), wdprint, wdc_disable/enable_intr, wdc_set_drive, wdc_floating_bus/wdc_preata_drive/wdc_ata_present (bool), wdcprobe, wdc_alloc_queue (the xfer pool and wdc_xfer_iopool on first use) / wdc_free_queue (unsafe), wdcattach (&'static channel), wdcstart, wdcdetach, wdcintr, wdc_reset_channel, wdcreset (bool), wdc_do_reset, __wdcwait_reset, wdc_wait_for_status (Err(ETIMEDOUT) for -1), wdc_dmawait (Err(ENXIO)/Err(ETIMEDOUT)), wdctimeout, wdc_probe_caps, wdc_output/input_bytes (Option slices), wdc_print_caps (its message is #if 0), wdc_print_current_modes, wdc_downgrade_mode (bool), wdc_exec_command (unsafe fn: the command must outlive the transfer, which AT_WAIT/AT_POLL guarantee), __wdccommand_start/intr/done, wdccommand, wdccommandext, wdccommandshort, wdc_exec_xfer, wdc_xfer_get/put, wdc_scrub_xfer (unsafe, by pointer), wdc_get_xfer, wdc_free_xfer, wdc_kill_pending, __wdcerror, wdcbit_bucket, wdc_ioc_ata_cmd (dma_alloc not ported: scsiconf's DmaBuf), wdc_ioctl (ATAIOCCOMMAND; ATAIOGETTRACE with WDCDEBUG). option WDCDEBUG is feature wdcdebug: WDCDEBUG_PRINT is wdcdebug_print! (arguments type-checked in a never-called closure without it), wdc_log/wdc_get_log/ATAIOGETTRACE compiled only with it; WDCNDELAY_DEBUG (#if 0) a comment. at_poll an AtomicU16. Calls through NULL hooks panic. Host tests (ata_wdc.rs) run wdcprobe, IDENTIFY, mode selection and polled transfers on a task file emulated behind a vtbl"
-
-[[module]]
-rust = "sys/frozen/dev/ic/wdcevent.rs"
-lz = ["sys/dev/ic/wdcevent.rs"]
-status = "inherited"
-notes = "M16a: license: Sapuntzakis BSD-3, kept whole; enum wdcevent_type (WdceventType, repr(u8)) and the WDC_LOG_* helpers: with feature wdcdebug (option WDCDEBUG) they record through wdc.rs's wdc_log, without it they are empty functions as the C's empty macros. WDC_LOG_ATAPI_CMD logs at most the 18 command bytes its 20-byte record holds (the C would overrun it)"
-
-[[module]]
-rust = "sys/frozen/dev/ic/wdcvar.rs"
-lz = ["sys/dev/ic/wdcvar.rs"]
-status = "inherited"
-notes = "M16a: license: NetBSD Foundation BSD-2, kept whole; the whole header: struct channel_queue (TAILQ of WdcXferChain), struct channel_softc (ChannelSoftc, repr(C) so a front-end embeds it first: Cells, bus tags/handles Cell<Option> with panicking accessors), enum wdc_regs as the newtype WdcRegs with the wdr_* constants (equal values), WDC_NREG, struct channel_softc_vtbl (raw multi transfers take Option<slice>, None the bit bucket) and the CHP_* macros as ChannelSoftc methods, struct wdc_softc (WdcSoftc, repr(C) Softc; dma hooks unsafe fns over dma_arg, dma_init returning Result; channels a slice), struct wdc_xfer (WdcXfer: cmd a void pointer, chp a NonNull; struct atapi_return_args opaque), every WDCF_/WDC_/C_ constant, wdcwait/wait_for_drq/wait_for_unbusy/wait_for_ready as functions (Err(ETIMEDOUT) for -1). Reference-backed test of every define"
 
 [[module]]
 rust = "sys/frozen/dev/ipmi.rs"
@@ -51778,6 +51742,12 @@ reason = "N7.3e, the user's decision of 2026-11-29 (\"portar aqui\"): ofw_clock.
 upstream = ["sys/dev/ofw/ofw_clock.c", "sys/dev/ofw/ofw_clock.h"]
 
 [[extra]]
+rust = "sys/kernel/dev/isa/wdc_isa.rs"
+crate = "kernel"
+reason = "N10.6.5: wdc(4) at isa(4), which LZ never ported, written here from the C: the typed driver WdcIsa, whose probe asks a channel of its own over ports lent for the moment and whose attachment makes the one that stays; its DMA waits for isadma(4) (N10.6.12); amd64 alone, both rows disabled as GENERIC's; 0 unsafe. OPENBSD_BUGS row 2214"
+upstream = ["sys/dev/isa/wdc_isa.c"]
+
+[[extra]]
 rust = "sys/lib/sysdefs/net/if_vlan_var.rs"
 reason = "N7.8d, the user's decision of 2026-11-29 (\"aqui\"): <net/if_vlan_var.h>, which LZ never ported, written here from the C: struct vlanreq (SIOCSETVLAN/SIOCGETVLAN's ifr_data, an abi_pod with its size 18 and vlr_tag's offset asserted) and the VLANCTL_* tags; the header's kernel part (vlan_input, vlan_inject) is kernel::net::if_vlan's"
 upstream = ["sys/net/if_vlan_var.h"]
@@ -55828,6 +55798,422 @@ kind = "dropped"
 reason = "the offsets of the structure that is gone; the words are named by their numbers"
 
 [[module]]
+rust = "sys/kernel/dev/ata/atavar.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/atavar.rs"]
+status = "redesigned"
+notes = "N10.6.5: what ATA's drivers and an IDE channel tell each other: Drive, the drive as its channel has it (mode_e); WdcCommand, a command that owns its data while the channel has it, and CmdFail, why none was run. Reference-backed test of every define"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::DRIVE_DSCBA"
+native = []
+kind = "dropped"
+reason = "DSC overlap is ATAPI tape's (st at atapiscsi), which no kernel has"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::DRIVE_DSCWAIT"
+native = []
+kind = "dropped"
+reason = "DSC overlap is ATAPI tape's (st at atapiscsi), which no kernel has"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::DRIVE_DEVICE_RESET"
+native = []
+kind = "dropped"
+reason = "nothing set it but atapiscsi(4), which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::ACAP_LEN"
+native = []
+kind = "dropped"
+reason = "atapi_capabilities of atapiscsi(4), which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::ACAP_DSC"
+native = []
+kind = "dropped"
+reason = "atapi_capabilities of atapiscsi(4), which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AT_WAIT"
+native = ["sys/kernel/dev/ic/wdc.rs::DriveRef::exec"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AT_POLL"
+native = ["sys/kernel/dev/ic/wdc.rs::DriveRef::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AT_DONE"
+native = ["sys/kernel/dev/ic/wdc.rs::CmdDone"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WDC_COMPLETE"
+native = ["CmdFail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WDC_QUEUED"
+native = ["CmdFail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WDC_TRY_AGAIN"
+native = ["CmdFail"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::CMD_OK"
+native = ["sys/kernel/dev/ata/ata.rs::ata_get_params"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::CMD_ERR"
+native = ["sys/kernel/dev/ata/ata.rs::ata_get_params"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::CMD_AGAIN"
+native = ["sys/kernel/dev/ata/ata.rs::ata_get_params"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas"
+native = ["Drive"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::new"
+native = ["Drive::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::isset"
+native = ["Drive::isset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::set"
+native = ["Drive::set"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::clr"
+native = ["Drive::clr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::name"
+native = ["Drive::name"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::default"
+native = ["Drive::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::id"
+native = ["sys/kernel/dev/ata/ata.rs::ata_get_params"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::AtaDriveDatas::id_mut"
+native = ["sys/kernel/dev/ata/ata.rs::ata_get_params"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WdcCommand::new"
+native = ["WdcCommand"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WdcCommand::default"
+native = ["WdcCommand"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WdcCommand::set"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::command_done"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/atavar.rs::WdcCommand::data_mut"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::command_intr"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/ata/ata.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/ata.rs"]
+status = "redesigned"
+notes = "N10.6.5: ata_get_params into an owned AtaIdentify, ata_set_mode, ata_dmaerr and ata_perror, a Display"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata.rs::exec_on_stack"
+native = ["sys/kernel/dev/ic/wdc.rs::DriveRef::exec"]
+kind = "merged"
+
+[[module]]
+rust = "sys/kernel/dev/ata/ata_wdc.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/ata_wdc.rs"]
+status = "redesigned"
+notes = "N10.6.5: a disk's transfers as steps of their channel (impl Channel): bio_start, bio_intr and the set-up (ctrl_intr over SetUp), each answering a Turn"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::DEBUG_INTR"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::DEBUG_XFERS"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::DEBUG_STATUS"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::DEBUG_FUNCS"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::DEBUG_PROBE"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::WDCDEBUG_WD_MASK"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdcdebug_wd_mask"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::WDC_ATA_NOERR"
+native = ["Channel::ata_err"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::WDC_ATA_RECOV"
+native = ["Channel::ata_err"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::WDC_ATA_ERR"
+native = ["Channel::ata_err"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::xfer_bio"
+native = ["sys/kernel/dev/ic/wdc.rs::Work"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::bio_wd"
+native = ["sys/kernel/dev/ic/wdc.rs::Work"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::irqack"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::input"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_bio"
+native = ["sys/kernel/dev/ic/wdc.rs::DriveRef::bio"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_bio_start"
+native = ["Channel::bio_start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::_wdc_ata_bio_start"
+native = ["Channel::bio_start", "Channel::bio_step", "Channel::bio_command", "Channel::dma_step"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::bio_start_timeout"
+native = ["Channel::not_ready"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::bio_data"
+native = ["place"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_bio_intr"
+native = ["Channel::bio_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_bio_kill_xfer"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::kill"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_bio_done"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::CtrlExit"
+native = ["Channel::ctrl_intr", "Channel::next_setup"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_ctrl_intr"
+native = ["Channel::ctrl_intr", "Channel::next_setup"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ata/ata_wdc.rs::wdc_ata_err"
+native = ["Channel::ata_err"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ata/wdvar.rs"
+crate = "kernel"
+lz = ["sys/dev/ata/wdvar.rs"]
+status = "redesigned"
+notes = "N10.6.5: AtaBio, a transfer that owns its buffer and has the geometry by value, its error (BioErr) and a disk's set-up (SetUp). Reference-backed test of every define"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ATA_NOSLEEP"
+native = []
+kind = "dropped"
+reason = "no transfer's allocation sleeps: its pool item is taken with PR_NOWAIT, as every caller asked"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ATA_POLL"
+native = ["sys/kernel/dev/ic/wdc.rs::DriveRef::polled"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ATA_ITSDONE"
+native = ["sys/kernel/dev/ic/wdc.rs::BioOwner"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::NOERROR"
+native = ["AtaError"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ERROR"
+native = ["AtaError"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ERR_DF"
+native = ["AtaError"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ERR_DMA"
+native = ["AtaError"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::TIMEOUT"
+native = ["AtaError"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::ERR_NODEV"
+native = ["AtaError"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::RECAL"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::RECAL_WAIT"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::PIOMODE"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::PIOMODE_WAIT"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::DMAMODE"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::DMAMODE_WAIT"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::GEOMETRY"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::GEOMETRY_WAIT"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::MULTIMODE"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::MULTIMODE_WAIT"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::READY"
+native = ["sys/kernel/dev/ata/atavar.rs::DriveState"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::AtaBio::set"
+native = ["AtaBio::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::AtaBio::default"
+native = ["AtaBio::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ata/wdvar.rs::AtaBio::label"
+native = ["Geom"]
+kind = "merged"
+
+[[module]]
 rust = "sys/kernel/dev/ic/com.rs"
 crate = "kernel"
 lz = ["sys/dev/ic/com.rs", "sys/dev/ic/comvar.rs"]
@@ -56573,6 +56959,993 @@ lz = ["sys/dev/ic/wdcreg.rs"]
 status = "adapted"
 adapted_by = ["sys/kernel/base/prf.rs"]
 notes = "M16a: license: Regents BSD-3, kept whole; the whole header: WDCTL_*, WDCS_* with WDCS_BITS (%b), WDCE_*, the WDCC_ commands, SET_FEATURES and WDSF_*, WDSD_*, the ATAPI_ commands, WDCI_* and PHASE_* (all u8). Reference-backed test of every define"
+
+[[module]]
+rust = "sys/kernel/dev/ic/wdcvar.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/wdcvar.rs"]
+status = "redesigned"
+notes = "N10.6.5: what an IDE controller's front end is to wdc(4): the registers' door (WdcRegs; WdcPorts the ordinary one, over BusRegs), its own functions (WdcHooks) and its capabilities (WdcCaps). Reference-backed test of every define"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_OPTION_PROBE_VERBOSE"
+native = []
+kind = "dropped"
+reason = "chose what WDCDEBUG printed while it probed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDCF_VERBOSE_PROBE"
+native = []
+kind = "dropped"
+reason = "chose what WDCDEBUG printed while it probed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDCF_ACTIVE"
+native = ["sys/kernel/dev/ic/wdc.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDCF_IRQ_WAIT"
+native = ["sys/kernel/dev/ic/wdc.rs::State"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDCF_ONESLAVE"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDCF_DMA_WAIT"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDCF_DMA_BEFORE_CMD"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::set_dma_before_cmd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::_WDC_REGMASK"
+native = ["Wr::offset"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::_WDC_AUX"
+native = ["Wr::aux"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::_WDC_RDONLY"
+native = ["Rd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::_WDC_WRONLY"
+native = ["Wr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_CAPABILITY_IRQACK"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_CAPABILITY_SINGLE_DRIVE"
+native = []
+kind = "dropped"
+reason = "nothing set or read it in the C either"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_DMA_READ"
+native = ["DmaAsk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_DMA_LBA48"
+native = ["DmaAsk"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_DMA_IRQW"
+native = []
+kind = "dropped"
+reason = "no controller looked at it"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_DMAST_NOIRQ"
+native = ["DmaEnd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_DMAST_ERR"
+native = ["DmaEnd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_DMAST_UNDER"
+native = ["DmaEnd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_ATAPI"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s transfers, which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_SENSE"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s transfers, which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_MEDIA_ACCESS"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s transfers, which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_POLL_MACHINE"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s transfers, which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_SCSIXFER"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s transfers, which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_TIMEOU"
+native = ["sys/kernel/dev/ic/wdc.rs::Why"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_POLL"
+native = ["sys/kernel/dev/ic/wdc.rs::Why"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_NEEDDONE"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_PRIVATEXFER"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::C_DMA"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_CANSLEEP"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WDC_NOSLEEP"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::NOWAIT"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::reset_drives"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::VERBOSE"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::reset_drives"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::SILENT"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::reset_drives"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_error"
+native = ["Rd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_status"
+native = ["Rd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_altsts"
+native = ["Rd"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_seccnt"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_ireason"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_sector"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_lba_lo"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_cyl_lo"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_lba_mi"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_cyl_hi"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_lba_hi"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_sdh"
+native = ["Rd", "Wr"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_features"
+native = ["Wr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_command"
+native = ["Wr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdr_ctlr"
+native = ["Wr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcRegs::offset"
+native = ["Rd::offset", "Wr::offset"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcRegs::isset"
+native = ["Wr::aux"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelQueue"
+native = ["sys/kernel/dev/ic/wdc.rs::Queue"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelQueue::new"
+native = ["sys/kernel/dev/ic/wdc.rs::WdcQueue::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelQueue::default"
+native = ["sys/kernel/dev/ic/wdc.rs::WdcQueue::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::new"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::default"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::wdc_opt"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::wdc"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::queue"
+native = ["sys/kernel/dev/ic/wdc.rs::ChannelRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::cmd_iot"
+native = ["WdcPorts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::cmd_ioh"
+native = ["WdcPorts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::ctl_iot"
+native = ["WdcPorts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::ctl_ioh"
+native = ["WdcPorts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::isset"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::set"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::clr"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::vtbl"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftcVtbl"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::read_reg"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::write_reg"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::lba48_write_reg"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::read_raw_multi_2"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::write_raw_multi_2"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::read_raw_multi_4"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::ChannelSoftc::write_raw_multi_4"
+native = ["WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcDmaInitFn"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcSoftc::dma_init"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcDmaStartFn"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcSoftc::dma_start"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcDmaFinishFn"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcSoftc::dma_finish"
+native = ["WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcChannelPtr"
+native = ["sys/kernel/dev/ic/wdc.rs::ChannelRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcSoftc"
+native = ["WdcCaps", "WdcHooks"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcSoftc::has"
+native = ["WdcCaps::has"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::AtapiReturnArgs"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s, which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXferStartFn"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::start"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::start"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXferIntrFn"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::intr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::intr"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::intr"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXferNextFn"
+native = []
+kind = "dropped"
+reason = "c_start_next and c_next are atapiscsi(4)'s alone"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::isset"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::set"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::clr"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::chp"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::WdcXfer::kill"
+native = ["sys/kernel/dev/ic/wdc.rs::Xfer::kill"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wdcwait"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::wait"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wait_for_drq"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::wait_drq"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wait_for_unbusy"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::wait_unbusy"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcvar.rs::wait_for_ready"
+native = ["sys/kernel/dev/ic/wdc.rs::Channel::wait_ready"]
+kind = "renamed"
+
+[[module]]
+rust = "sys/kernel/dev/ic/wdcevent.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/wdcevent.rs", "sys/dev/ic/wdc.rs"]
+status = "redesigned"
+notes = "N10.6.5: WDCDEBUG's log: an event is a value (Event) and the ring that keeps them (Ring) is this file's, for ATAIOGETTRACE; compiled with the feature wdcdebug"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WdceventType"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_STATUS"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_ERROR"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_ATA_CMDSHORT"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_ATA_CMDLONG"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_SET_DRIVE"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_REG"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_ATA_CMDEXT"
+native = ["Event"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_ATAPI_CMD"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s events, which is not ported; their numbers stay free"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdcevent.rs::WDC_LOG_ATAPI_DONE"
+native = []
+kind = "dropped"
+reason = "atapiscsi(4)'s events, which is not ported; their numbers stay free"
+
+[[module]]
+rust = "sys/kernel/dev/ic/wdc.rs"
+crate = "kernel"
+lz = ["sys/dev/ic/wdc.rs", "sys/dev/ic/wdcvar.rs"]
+status = "redesigned"
+notes = "N10.6.5: an IDE channel: one lock per queue (WdcQueue) owns its channels (Channel), what waits, what runs and what is over; a transfer (Xfer) owns its command or its buffer and is given back by whoever takes the role of deliverer, with no lock held; what a step has to print is said later (Notes). OPENBSD_BUGS rows 2200 to 2208"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_INTR"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_XFERS"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_STATUS"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_FUNCS"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_PROBE"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_STATUSX"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_SDRIVE"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::DEBUG_DETACH"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDCDEBUG_MASK"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdcdebug_mask"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdcdebug_print"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_nxfer"
+native = []
+kind = "dropped"
+reason = "the WDCDEBUG_PRINT lines and their mask; the log that ATAIOGETTRACE reads is kept (wdcevent.rs)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WdcXferIopool"
+native = []
+kind = "dropped"
+reason = "the scsi_iopool of atapiscsi(4), which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_XFER_IOPOOL"
+native = []
+kind = "dropped"
+reason = "the scsi_iopool of atapiscsi(4), which is not ported"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_QUEUE_INITED"
+native = ["WdcQueue::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_LOG_CAP"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_LOG_BUF"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_TAIL"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_HEAD"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::CHP_IDX"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_log"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring::log"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_get_log"
+native = ["sys/kernel/dev/ic/wdcevent.rs::Ring::get"]
+kind = "moved"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::at_poll"
+native = ["Channel::run"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_DEFAULT_VTBL"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_read_reg"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts::read_reg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_write_reg"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts::write_reg"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_lba48_write_reg"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcRegs"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_read_raw_multi_2"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts::read_data"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_write_raw_multi_2"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts::write_data"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_write_raw_multi_4"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts::write_data32"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_default_read_raw_multi_4"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcPorts::read_data32"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_disable_intr"
+native = ["Channel::disable_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_enable_intr"
+native = ["Channel::enable_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_set_drive"
+native = ["Channel::set_drive"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::probe_name"
+native = []
+kind = "dropped"
+reason = "the name in WDCDEBUG_PRINT's lines"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_floating_bus"
+native = ["Channel::floating_bus"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_preata_drive"
+native = ["Channel::preata_drive"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_ata_present"
+native = ["Channel::ata_present"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdcprobe"
+native = ["Channel::probe"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_alloc_queue"
+native = ["WdcQueue::new"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_free_queue"
+native = ["WdcQueue"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdcstart"
+native = ["WdcQueue::start_next"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_drvp_chp"
+native = ["DriveRef"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_reset_channel"
+native = ["DriveRef::reset_channel"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdcreset"
+native = ["Channel::reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::__wdcwait_reset"
+native = ["Channel::wait_reset"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_wait_for_status"
+native = ["Channel::wait"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_dmawait"
+native = ["Channel::end_dma"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_probe_caps"
+native = ["Channel::probe_caps", "Channel::probe_modes"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_output_bytes"
+native = ["Channel::output"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_input_bytes"
+native = ["Channel::input"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_print_caps"
+native = []
+kind = "dropped"
+reason = "its message is under #if 0 in the C"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_print_current_modes"
+native = ["ChannelRef::print_current_modes", "Channel::modes"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_downgrade_mode"
+native = ["Channel::downgrade_mode"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_exec_command"
+native = ["DriveRef::run", "DriveRef::exec"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::xfer_command"
+native = ["Work"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::__wdccommand_start"
+native = ["Channel::command_start"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::__wdccommand_intr"
+native = ["Channel::command_intr"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::irqack"
+native = ["sys/kernel/dev/ic/wdcvar.rs::WdcHooks"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::__wdccommand_done"
+native = ["Channel::command_done", "Xfer::complete"]
+kind = "split"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdccommand"
+native = ["Channel::command"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdccommandext"
+native = ["Channel::command_ext"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdccommandshort"
+native = ["Channel::command_short"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_exec_xfer"
+native = ["ChannelRef::submit"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_xfer_get"
+native = ["Xfer::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_get_xfer"
+native = ["Xfer::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_scrub_xfer"
+native = ["Xfer::new"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_xfer_put"
+native = ["Xfer::complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_free_xfer"
+native = ["Xfer::complete"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_kill_pending"
+native = ["WdcQueue::kill_all"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::__wdcerror"
+native = ["Channel::note"]
+kind = "merged"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdcbit_bucket"
+native = []
+kind = "dropped"
+reason = "no transfer is without a buffer, and a command's is as long as what the drive gives"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_ioc_ata_cmd"
+native = ["DriveRef::ioc_ata_cmd"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_ioctl"
+native = ["DriveRef::ioctl"]
+kind = "renamed"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::wdc_test_reset"
+native = []
+kind = "dropped"
+reason = "the tests' channels are values of their own (testwdc)"
+
+[[module.fn]]
+lz = "sys/dev/ic/wdc.rs::WDC_CD"
+native = ["sys/kernel/dev/isa/wdc_isa.rs::WDC_UNITS"]
+kind = "merged"
 
 [[module]]
 rust = "sys/kernel/dev/pckbc/pckbd.rs"
