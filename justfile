@@ -233,7 +233,7 @@ smokes := "smoke-boot smoke-shell smoke-login smoke-pauth smoke-net smoke-route 
     "smoke-divert smoke-tcpdump smoke-vlan smoke-inet6 smoke-disk smoke-ufsopts smoke-fs smoke-cd smoke-softraid " + \
     "smoke-nvme smoke-ahci smoke-smmu smoke-power smoke-siop smoke-wd smoke-fd smoke-mpi smoke-sdmmc smoke-em smoke-igb smoke-re smoke-vmx smoke-pcn smoke-ne smoke-fxp smoke-dc smoke-vmwpvs smoke-efiboot smoke-acpi smoke-gicv3 smoke-clock smoke-rtc " + \
     "smoke-nfs smoke-ext2fs smoke-fuse smoke-thrsleep smoke-limits smoke-ntfs smoke-tcpbench smoke-mp smoke-ddbmp " + \
-    "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-vga smoke-kbd " + \
+    "smoke-net-mp smoke-up smoke-audio smoke-usb smoke-puc smoke-fb smoke-wscons smoke-fbcons smoke-noscreen smoke-vga smoke-kbd " + \
     "smoke-powerbtn smoke-ukc smoke-ppb smoke-dmar smoke-iic smoke-ipmi smoke-tpm smoke-virtio smoke-viogpu " + \
     "smoke-mouse smoke-ugen smoke-ehci smoke-uaudio smoke-uhci smoke-ohci smoke-cdce smoke-ucom " + \
     "smoke-pckbc smoke-pckbc-tty smoke-eap smoke-lpt smoke-spkr smoke-bell smoke-cd80 smoke-abi smoke-mmap smoke-rename " + \
@@ -4445,25 +4445,32 @@ smoke-wscons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
 # (`--sendkey-after` reads the screen with `--screen-expect`, hwopts.rs), Return and a line
 # for sh(1) are typed with shifted keys (`$`, `(`, `+`, `)`, the US layout), and the shell's
 # answer, which the typed line does not contain, must reach the screen.
-# N10.6.2: amd64's boot is a PC's with no serial console: nothing says `set tty com0`
+# N10.6.2: amd64's first boot is a PC's with no serial console: nothing says `set tty com0`
 # (`--screen-console`), so boot(8) and the kernel use the screen, and the tree's getty is on ttyC0.
-# `boot -d` stops in ddb before the kernel has its own page tables: what it prints goes through the
-# early mapping, and `c` is read from the PS/2 keyboard by polling. Then efifb0 takes the console
-# over, root logs in on ttyC0 with that keyboard, and `sysctl ddb.trigger=1` prints ddb's prompt in
-# the middle of a program's system call; after `c` the shell answers.
+# The serial port may say nothing of ddb or of a login (`--reject`): those texts come from the
+# screen, and the keys go to the PS/2 keyboard. `boot -d` stops in ddb at the end of init_x86_64,
+# before any device attaches: what it prints goes through the early mapping, and `c` is read by
+# polling. Single user (`-s`), while the securelevel is 0, `ddb.console` is set; after `exit`, root
+# logs in on ttyC0, by then a screen of efifb0's own mapping, and `ddb.trigger` prints ddb's prompt
+# in the middle of a program's system call; after `c` the shell answers. The screen is 1280 pixels
+# wide, so the font is 12x24. The second boot sets the firmware's mode of 800x600 (`--gop`), where
+# it is 8x16.
 fbcons_sysctl := "s y s c t l spc d d b dot"
-fbcons_login := "--sendkey-after 'login:' --sendkeys 'r o o t ret' --sendkey-after 'Password:' --sendkeys 'e m i b s d ret' " + \
-    "--sendkey-after 'Welcome to EmiBSD 8.0' --sendkeys '" + fbcons_sysctl + " c o n s o l e equal 1 ret' " + \
-    "--sendkey-after 'ddb.console: 0 -> 1' --sendkeys '" + fbcons_sysctl + " t r i g g e r equal 1 ret' " + \
+fbcons_amd64 := "--sendkey-after 'ddb{0}>' --sendkeys 'c ret' " + \
+    "--sendkey-after 'RETURN for sh:' --sendkeys 'ret " + fbcons_sysctl + " c o n s o l e equal 1 ret' " + \
+    "--sendkey-after 'ddb.console: 0 -> 1' --sendkeys 'e x i t ret' " + \
+    "--sendkey-after 'login:' --sendkeys 'r o o t ret' --sendkey-after 'Password:' --sendkeys 'e m i b s d ret' " + \
+    "--sendkey-after 'Welcome to EmiBSD 8.0' --sendkeys '" + fbcons_sysctl + " t r i g g e r equal 1 ret' " + \
     "--sendkey-after 'ddb{' --sendkeys 'c ret' --sendkey-after 'ddb.trigger: 0 -> 1' --sendkeys '" + fbcons_keys + "'"
+fbcons_silent := "--reject 'bsd: booted' --reject 'ddb{' --reject 'login:' --reject 'Password:'"
 fbcons_keys := "ret e c h o spc f b k b d shift-4 shift-9 shift-9 4 0 shift-equal 2 shift-0 shift-0 ret"
 smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") efiboot-amd64 efiboot-images-arm64
     @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
     @test -x target/userland/arm64/host/bin/makefs -a -f target/userland/arm64/ramdisk-root/etc/fstab || \
         { echo "smoke-fbcons: no staged root; run just userland first"; exit 1; }
-    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --boot-flags -d --until-seen \
-        --reject 'bsd: booted' --sendkey-after 'ddb{0}>' --sendkeys 'c ret' {{fbcons_login}} \
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --boot-flags -ds --until-seen \
+        {{fbcons_silent}} {{fbcons_amd64}} \
         --screen-expect 'Stopped at' --screen-expect 'ddb{0}>' \
         --screen-expect 'efifb0 at mainbus0: 1280x800, 32bpp' \
         --screen-expect 'wskbd0 at pckbd0: console keyboard' \
@@ -4471,6 +4478,11 @@ smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --screen-expect 'wsdisplay0: screen 1-5 added (std, vt100 emulation)' \
         --screen-expect 'root on sd1a (454649424f4f5430.a) swap on sd1b dump on sd1b' \
         --screen-expect '(ttyC0)' --screen-expect 'ddb.trigger: 0 -> 1' --screen-expect 'fbkbd42'
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --selftest wscons --gop 800x600 --until-seen \
+        {{fbcons_silent}} \
+        --screen-expect 'efifb0 at mainbus0: 800x600, 32bpp' \
+        --screen-expect 'wsdisplay0 at efifb0 mux 1: console (std, vt100 emulation), using wskbd0' \
+        --screen-expect 'cw=8 ch=16 cols=100 rows=37 on efifb0' --screen-expect '(ttyC0)' --screen-expect 'login:'
     {{xtask}} smoke {{reject}} {{smp}} --arch arm64 --kernel target/{{arm64}}/debug/bsd --root tree --selftest wscons --boot-manual --until-seen \
         --send-after 'boot> ' --send 'set tty fb0\n' --send-after 'boot> ' --send 'boot\n' \
         --expect 'switching console to fb0' --expect 'booting sd0a:/bsd' --reject 'bsd: booted' \
@@ -4487,6 +4499,22 @@ smoke-fbcons: (build-amd64 "--features qemu") (build-arm64 "--features qemu") ef
         --screen-expect 'Enter pathname of shell or RETURN for sh:' \
         --sendkey-after 'Enter pathname of shell or RETURN for sh:' --sendkeys '{{fbcons_keys}}' \
         --screen-expect 'fbkbd42'
+
+# N10.6.2: a PC without a display (`--no-vga`): the firmware has no screen, so efifb(4) has nothing to
+# attach to. With `set tty com0` the serial port is the console as ever. Without it the kernel has no
+# console at all, as OpenBSD's: com(4) is one only when boot(8) names a port. It comes up all the
+# same, which the getty of tty00 shows, and what it said is in dmesg(8), each line marked here so that
+# it can be from nowhere else. Part of `smoke`.
+noscreen_dmesg := "--send-after '# ' --send 'dmesg | sed s/^/msg:/; echo noscreen-$((40+2))\\n' " + \
+    "--expect 'msg:mainbus0 at root' --expect 'msg:root on sd1a' --expect 'noscreen-42' " + \
+    "--reject 'msg:efifb0 at' --reject 'msg:wsdisplay0 at' --reject 'panic:'"
+smoke-noscreen: (build-amd64 "--features qemu") efiboot-images-amd64
+    @{{no_amd64}}test -x target/userland/amd64/host/bin/makefs -a -f target/userland/amd64/ramdisk-root/etc/fstab || \
+        { echo "smoke-noscreen: no staged root; run just userland first"; exit 1; }
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --image tree --expect-root --no-vga --until-seen \
+        {{disk_login}} {{noscreen_dmesg}} --expect 'bsd: booted'
+    {{xtask}} smoke {{reject}} {{smp}} --arch amd64 --kernel target/{{amd64}}/debug/bsd --root tree --screen-console --no-vga --until-seen \
+        {{disk_login}} {{noscreen_dmesg}}
 
 # M13: vga(4) (vga0 at isa?, vga* at pci?, wsdisplay0 at vga? console 1), amd64 only: arm64
 # GENERIC has no vga. QEMU's q35 brings its std VGA (PCI 1234:1111) by default, and OVMF has set
